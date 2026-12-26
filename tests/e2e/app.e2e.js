@@ -1,0 +1,252 @@
+/**
+ * End-to-end test of app.html in Chromium, with supabase-js replaced by
+ * tests/e2e/mock-supabase.js and the /api functions stubbed.
+ * Run: npm run test:e2e   (needs the `playwright` package and Chromium)
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+
+// Local install first, then a global one (npm root -g)
+let chromium = null;
+try { ({ chromium } = require('playwright')); } catch (_) {
+  try {
+    const globalRoot = require('child_process').execSync('npm root -g', { encoding: 'utf8' }).trim();
+    ({ chromium } = require(require('path').join(globalRoot, 'playwright')));
+  } catch (_) { chromium = null; }
+}
+
+const ROOT = path.join(__dirname, '..', '..');
+const ORIGIN = 'http://investmatch.test';
+const ME = '00000000-0000-4000-8000-0000000000e1';
+const I1 = '00000000-0000-4000-8000-0000000000a1'; // has already liked me
+const I2 = '00000000-0000-4000-8000-0000000000a2';
+const I3 = '00000000-0000-4000-8000-0000000000a3';
+
+function seed({ premium = false } = {}) {
+  return {
+    session: { access_token: 'test-access-token', user: { id: ME, email: 'me@example.test', user_metadata: { user_type: 'entrepreneur' } } },
+    tables: {
+      profiles: [
+        { id: ME, name: 'Amara &amp; Co', user_type: 'entrepreneur', emoji: '🚀', sector: 'FinTech', amount: '150k – 500k €', stage: 'Seed', location: 'Paris, France', pitch: 'Mon pitch', tags: ['FinTech'], is_premium: premium },
+        { id: I1, name: "Olivia O'Neil", user_type: 'investisseur', investor_type: 'Business Angel', ticket_min: '50k €', ticket_max: '500k €', location: 'Paris, France', tags: ['FinTech'], bio: 'Angel' },
+        { id: I2, name: 'Bruno', user_type: 'investisseur', investor_type: 'Fonds VC', ticket_min: '250k €', ticket_max: '1M€+', location: 'Lyon, France', tags: ['SaaS'] },
+        { id: I3, name: 'Chloé', user_type: 'investisseur', investor_type: 'Family Office', ticket_min: '100k €', ticket_max: '500k €', location: 'Berlin, Germany', tags: [] },
+      ],
+      swipes: [{ id: 's0', swiper_id: I1, swiped_id: ME, action: 'like', created_at: new Date().toISOString() }],
+      matches: [], agreements: [], messages: [],
+    },
+  };
+}
+
+async function openApp(browser, { query = '', seedData = seed(), admin = false } = {}) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await context.addInitScript(s => {
+    window.__IM_SEED__ = s;
+    localStorage.setItem('im_onboarded_v1', '1');
+    window.confirm = () => true;
+  }, seedData);
+  const page = await context.newPage();
+  const errors = [];
+  const apiCalls = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.hostname === 'cdn.jsdelivr.net') {
+      return route.fulfill({ contentType: 'application/javascript', body: fs.readFileSync(path.join(__dirname, 'mock-supabase.js'), 'utf8') });
+    }
+    if (url.origin !== ORIGIN) return route.fulfill({ status: 200, contentType: 'text/css', body: '' }); // fonts etc.
+    if (url.pathname.startsWith('/api/')) {
+      const req = route.request();
+      apiCalls.push({ path: url.pathname, query: url.search, method: req.method(), auth: req.headers()['authorization'], body: req.postData() });
+      if (url.pathname === '/api/admin-data') return route.fulfill({ json: { admin } });
+      if (url.pathname === '/api/download-nda') return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4 test' });
+      return route.fulfill({ json: { ok: true, finalized: true, proposal: { id: 'p1' } } });
+    }
+    const file = path.join(ROOT, url.pathname === '/' ? 'app.html' : url.pathname);
+    if (!fs.existsSync(file)) return route.fulfill({ status: 404, body: 'not found' });
+    const type = file.endsWith('.html') ? 'text/html' : file.endsWith('.js') ? 'application/javascript' : 'application/octet-stream';
+    return route.fulfill({ contentType: type, body: fs.readFileSync(file) });
+  });
+
+  await page.goto(`${ORIGIN}/app.html${query}`);
+  await page.waitForSelector('#app.show', { timeout: 10000 });
+  return { page, context, errors, apiCalls };
+}
+
+const skip = chromium ? false : 'playwright non installé';
+
+test('InvestMatch app (navigateur)', { skip }, async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+
+  await t.test('loads, decodes legacy names, deterministic compatibility', async () => {
+    const { page, context, errors } = await openApp(browser);
+    assert.equal(await page.textContent('#sb-name'), 'Amara & Co', 'legacy &amp; decoded once, not shown raw');
+    await page.waitForSelector('.profile-card.top');
+    const first = await page.$$eval('.card-compat span:last-child', els => els.map(e => e.textContent));
+    await page.reload();
+    await page.waitForSelector('.profile-card.top');
+    const second = await page.$$eval('.card-compat span:last-child', els => els.map(e => e.textContent));
+    assert.deepEqual(first, second, 'same scores on every load (no random noise)');
+    assert.equal(await page.textContent('.profile-card.top .card-name'), "Olivia O'Neil", 'best match first');
+    assert.equal(await page.isVisible('#nav-admin'), false, 'no admin tab for regular users');
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  await t.test('like back → match → sign → other party signs → chat → messages', async () => {
+    const { page, context, errors, apiCalls } = await openApp(browser);
+    await page.waitForSelector('.profile-card.top');
+    // Double click on "like": only one swipe may be recorded
+    await page.evaluate(() => { swipeAction('like'); swipeAction('like'); });
+    await page.waitForSelector('#match-popup.show', { timeout: 5000 });
+    assert.equal(await page.textContent('#popup-name'), "Olivia O'Neil");
+    const mySwipes = await page.evaluate(me => __IM_DB__.swipes.filter(s => s.swiper_id === me).length, ME);
+    assert.equal(mySwipes, 1, 'double click did not swipe twice');
+    assert.equal(await page.evaluate(() => __IM_DB__.matches.length), 1, 'match created by the database trigger');
+
+    await page.evaluate(() => goToMessages());
+    await page.waitForSelector('#ncnda-checkbox');
+    await page.check('#ncnda-checkbox');
+    await page.click('#ncnda-sign-btn');
+    await page.waitForSelector('text=En attente de signature');
+    const agr = await page.evaluate(() => __IM_DB__.agreements[0]);
+    assert.equal(agr.entrepreneur_signed, true);
+    assert.equal(agr.investor_signed, false);
+
+    // The investor signs from their own device → realtime unlocks the chat
+    await page.evaluate(id => __IM_SIMULATE__.update('agreements', id, { investor_signed: true }), agr.id);
+    await page.waitForSelector('#chat-input', { timeout: 5000 });
+    const finalize = apiCalls.find(c => c.path === '/api/send-nda');
+    assert.ok(finalize, 'finalization requested once both signed');
+    assert.equal(finalize.auth, 'Bearer test-access-token');
+    assert.deepEqual(JSON.parse(finalize.body), { matchId: agr.match_id });
+
+    await page.fill('#chat-input', 'Bonjour Olivia');
+    await page.click('#send-btn');
+    await page.waitForSelector('.msg-bubble.sent >> text=Bonjour Olivia');
+    assert.equal(await page.evaluate(() => __IM_DB__.messages.length), 1);
+
+    // Too long: explained instead of silently ignored, nothing sent
+    await page.evaluate(() => { document.getElementById('chat-input').value = 'x'.repeat(2001); });
+    await page.waitForTimeout(1600);
+    await page.click('#send-btn');
+    await page.waitForSelector('.toast >> text=Message trop long');
+    assert.equal(await page.evaluate(() => __IM_DB__.messages.length), 1);
+
+    // Incoming message from the other party (realtime)
+    await page.evaluate(([m, s]) => __IM_SIMULATE__.insert('messages', { match_id: m, sender_id: s, content: 'Ravie de vous lire' }), [agr.match_id, I1]);
+    await page.waitForSelector('.msg-bubble.received >> text=Ravie de vous lire');
+
+    // Download sends the session token
+    await page.click('#dl-nda-btn');
+    await page.waitForSelector('.toast >> text=PDF téléchargé');
+    const dl = apiCalls.find(c => c.path === '/api/download-nda');
+    assert.equal(dl.auth, 'Bearer test-access-token');
+    assert.equal(await page.textContent('#dl-nda-btn'), '📄 Télécharger le contrat', 'button label restored');
+
+    // Seal: proposal goes to the API with the token
+    await page.click('#seal-open-btn');
+    await page.fill('#seal-amount', '300 000 €');
+    await page.fill('#seal-conditions', '8 % du capital');
+    await page.click('#seal-btn');
+    await page.waitForSelector('.toast >> text=Proposition envoyée');
+    const seal = apiCalls.find(c => c.path === '/api/seal-agreement');
+    assert.equal(seal.auth, 'Bearer test-access-token');
+    assert.deepEqual(JSON.parse(seal.body), { matchId: agr.match_id, action: 'propose', amount: '300 000 €', conditions: '8 % du capital' });
+
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  await t.test('received proposal shows accept / decline', async () => {
+    const s = seed();
+    const matchId = '00000000-0000-4000-8000-0000000000b1';
+    s.tables.matches.push({ id: matchId, user1_id: ME, user2_id: I2, created_at: new Date().toISOString() });
+    s.tables.agreements.push({ id: 'agr-1', match_id: matchId, entrepreneur_id: ME, investor_id: I2, type: 'nda', entrepreneur_signed: true, investor_signed: true, agreement_hash: 'h', signed_at: new Date().toISOString(),
+      terms: { proposal: { id: 'prop-1', amount: '400k', conditions: 'Board seat', proposed_by: I2 } } });
+    const { page, context, errors, apiCalls } = await openApp(browser, { seedData: s });
+    await page.evaluate(([m, p]) => openMatchChat(m, p), [matchId, I2]);
+    await page.waitForSelector('text=propose de sceller un NCNDA complet');
+    assert.match(await page.textContent('#seal-banner'), /400k[\s\S]*Board seat/);
+    await page.click('#seal-accept-btn');
+    await page.waitForSelector('.toast >> text=NCNDA scellé');
+    const call = apiCalls.find(c => c.path === '/api/seal-agreement');
+    assert.deepEqual(JSON.parse(call.body), { matchId, action: 'accept', proposalId: 'prop-1' });
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  await t.test('Stripe return: no reload loop, URL cleaned, single welcome', async () => {
+    const { page, context, errors } = await openApp(browser, { query: '?payment=success&session_id=cs_test', seedData: seed({ premium: true }) });
+    await page.waitForSelector('.toast >> text=Paiement réussi');
+    await page.waitForTimeout(1500);
+    assert.equal(new URL(page.url()).search, '', 'payment params removed');
+    const profileReads = await page.evaluate(() => __IM_CALLS__.filter(c => c === 'profiles:select').length);
+    assert.ok(profileReads < 8, `profile loaded ${profileReads} times (loop?)`);
+    assert.equal(await page.locator('.toast', { hasText: 'Mode Premium activé' }).count(), 0, 'no premium toast on every launch');
+    assert.equal(await page.textContent('#swipes-left'), '∞');
+    const channels = await page.evaluate(() => window.__IM_CHANNELS__);
+    assert.equal(channels, 5, 'realtime channels created once');
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  await t.test('profile edit: raw text stored, pitch block not duplicated', async () => {
+    const { page, context, errors } = await openApp(browser);
+    for (const name of ["Amara O'Brien", "Amara O'Brien <SAS>"]) {
+      await page.evaluate(() => { showPage('profile'); openProfileEdit(); });
+      await page.fill('#ep-name', name);
+      await page.click('#edit-save-btn');
+      await page.waitForFunction(([me, n]) => __IM_DB__.profiles.find(p => p.id === me).name === n
+        && !document.getElementById('edit-profile-modal').classList.contains('show'), [ME, name]);
+    }
+    assert.equal(await page.evaluate(me => __IM_DB__.profiles.find(p => p.id === me).name, ME), "Amara O'Brien <SAS>");
+    assert.equal(await page.textContent('#ph-name'), "Amara O'Brien <SAS>");
+    assert.equal(await page.locator('#ph-pitch').count(), 1);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  await t.test('free daily limit enforced by the database is handled', async () => {
+    const { page, context, errors } = await openApp(browser);
+    await page.waitForSelector('.profile-card.top');
+    await page.evaluate(() => { window.__IM_QUOTA_HIT__ = true; swipeAction('like'); });
+    await page.waitForSelector('#premium-modal.show');
+    await page.waitForTimeout(500);
+    assert.equal(await page.textContent('.profile-card.top .card-name'), "Olivia O'Neil", 'card comes back when the like is refused');
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  await t.test('admin tab only when the server says so', async () => {
+    const { page, context } = await openApp(browser, { admin: true });
+    await page.waitForSelector('#nav-admin', { state: 'visible' });
+    await context.close();
+  });
+
+  await t.test('landing page signup opens account creation prefilled', async () => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== ORIGIN) return route.fulfill({ body: '' });
+      if (url.hostname === 'cdn.jsdelivr.net') return route.fulfill({ body: '' });
+      const file = path.join(ROOT, url.pathname);
+      return route.fulfill({ contentType: 'text/html', body: fs.existsSync(file) ? fs.readFileSync(file) : '' });
+    });
+    await page.goto(`${ORIGIN}/index.html`);
+    assert.equal(await page.evaluate(() => window.scrollTo.toString().includes('[native code]')), true, 'window.scrollTo no longer overwritten');
+    await page.click('text=Je suis investisseur');
+    await page.fill('#emailInput', 'new@example.test');
+    await page.click('.form-submit');
+    await page.waitForURL(/app\.html\?register=1/);
+    const stored = await page.evaluate(() => sessionStorage.getItem('im_signup_prefill'));
+    assert.deepEqual(JSON.parse(stored), { email: 'new@example.test', type: 'investisseur' });
+    await context.close();
+  });
+});

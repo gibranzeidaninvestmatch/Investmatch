@@ -3,6 +3,12 @@
   "version": "2.0.0",
   "description": "InvestMatch - Plateforme de matching investisseurs/entrepreneurs",
   "private": true,
+  "scripts": {
+    "test": "node --test \"tests/api/*.test.js\"",
+    "test:sql": "bash tests/sql/run.sh",
+    "test:e2e": "node --test tests/e2e/app.e2e.js",
+    "test:all": "npm test && npm run test:sql && npm run test:e2e"
+  },
   "dependencies": {
     "stripe": "^14.0.0",
     "@supabase/supabase-js": "^2.0.0",

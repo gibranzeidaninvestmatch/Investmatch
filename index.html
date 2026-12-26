@@ -444,7 +444,7 @@ footer{
     </p>
     <div class="hero-actions">
       <button class="btn-primary" onclick="window.location.href='/app'" data-fr="Créer mon profil gratuitement" data-en="Create my free profile">Créer mon profil gratuitement</button>
-      <button class="btn-secondary" onclick="scrollTo('#how')" data-fr="Voir comment ça marche" data-en="See how it works">Voir comment ça marche →</button>
+      <button class="btn-secondary" onclick="scrollToSection('#how')" data-fr="Voir comment ça marche" data-en="See how it works">Voir comment ça marche →</button>
     </div>
   </div>
 
@@ -621,8 +621,8 @@ footer{
 </div>
 
 <script>
-// Scroll helper
-function scrollTo(sel){document.querySelector(sel)?.scrollIntoView({behavior:'smooth'})}
+// Scroll helper (ne pas l'appeler scrollTo : cela écrasait window.scrollTo)
+function scrollToSection(sel){document.querySelector(sel)?.scrollIntoView({behavior:'smooth'})}
 
 // Reveal on scroll
 const observer = new IntersectionObserver(entries=>{
@@ -638,21 +638,23 @@ function setTab(btn, profile){
   btn.classList.add('active')
 }
 
-// Signup
+// Signup : avant, le formulaire affichait « Vous êtes inscrit » sans rien
+// enregistrer. Il ouvre maintenant la vraie création de compte de l'app,
+// avec l'email et le profil pré-remplis.
 function handleSignup(){
-  const email = document.getElementById('emailInput').value.trim()
-  const success = document.getElementById('signup-success')
-  if(!email || !email.includes('@')){
-    document.getElementById('emailInput').style.borderColor='#E05C5C'
-    setTimeout(()=>document.getElementById('emailInput').style.borderColor='',2000)
+  const input = document.getElementById('emailInput')
+  const email = input.value.trim()
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){
+    input.style.borderColor='#E05C5C'
+    setTimeout(()=>input.style.borderColor='',2000)
     return
   }
+  try { sessionStorage.setItem('im_signup_prefill', JSON.stringify({ email, type: currentProfile })) } catch(_) {}
   const lang = document.documentElement.getAttribute('data-lang')||'fr'
+  const success = document.getElementById('signup-success')
   success.style.display='block'
-  success.textContent = lang==='fr'
-    ? `✓ Parfait ! Vous êtes inscrit en tant qu'${currentProfile}. On vous contacte très bientôt.`
-    : `✓ Great! You're registered as ${currentProfile === 'entrepreneur' ? 'entrepreneur' : 'investor'}. We'll contact you very soon.`
-  document.getElementById('emailInput').value=''
+  success.textContent = lang==='fr' ? '✓ Parfait ! Redirection vers la création de votre compte…' : '✓ Great! Taking you to account creation…'
+  setTimeout(()=>{ window.location.href = '/app.html?register=1' }, 600)
 }
 
 // Bilingual
