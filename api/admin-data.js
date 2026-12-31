@@ -6,10 +6,8 @@
  * Header: Authorization: Bearer <supabase access token>
  */
 const { isRateLimited } = require('./_rateLimit');
-const { applyCors, getClientIp, getSupabaseAdmin, requireUser } = require('./_auth');
+const { applyCors, getClientIp, getSupabaseAdmin, requireUser, requireAdmin, isAdminUser } = require('./_auth');
 const { termsQuote, formatEUR } = require('../amounts');
-
-const normalizeEmail = e => String(e || '').trim().toLowerCase();
 
 async function listAllUsers(sb) {
   const users = [];
@@ -35,21 +33,19 @@ module.exports = async (req, res) => {
 
   if (isRateLimited(res, `admin:${getClientIp(req)}`, 30, 60_000)) return;
 
-  const adminEmail = normalizeEmail(process.env.ADMIN_EMAIL);
   const checkOnly = req.query?.check === '1';
 
   let sb;
   try { sb = getSupabaseAdmin(); } catch (e) { return res.status(500).json({ error: e.message }); }
-  const user = await requireUser(req, res, sb);
-  if (!user) return;
-
-  const isAdmin = !!adminEmail && normalizeEmail(user.email) === adminEmail;
-  if (checkOnly) return res.status(200).json({ admin: isAdmin });
-  if (!adminEmail) return res.status(503).json({ error: 'ADMIN_EMAIL non configuré.' });
-  if (!isAdmin) return res.status(403).json({ error: 'Accès refusé.' });
+  if (checkOnly) {
+    const user = await requireUser(req, res, sb);
+    if (user) res.status(200).json({ admin: isAdminUser(user) });
+    return;
+  }
+  if (!await requireAdmin(req, res, sb)) return;
 
   try {
-    const [profilesRes, matchesRes, agreementsRes, authUsers] = await Promise.all([
+    const [profilesRes, matchesRes, agreementsRes, investorsRes, authUsers] = await Promise.all([
       sb.from('profiles').select('id, name, emoji, user_type, location, is_premium, created_at')
         .order('created_at', { ascending: false }),
       sb.from('matches').select('id, user1_id, user2_id, created_at')
@@ -57,11 +53,20 @@ module.exports = async (req, res) => {
       sb.from('agreements')
         .select('id, match_id, entrepreneur_id, investor_id, type, terms, signed_at, entrepreneur_signed, investor_signed')
         .order('signed_at', { ascending: false, nullsFirst: false }),
+      // Separate query: the users table below stops at 50 rows, but every
+      // investor must stay reachable. Pending ones first, oldest first.
+      sb.from('profiles')
+        .select('id, name, emoji, investor_type, ticket_min, ticket_max, location, bio, verification_status, verified_at, created_at')
+        .eq('user_type', 'investisseur')
+        .order('verification_status', { ascending: true })
+        .order('created_at', { ascending: true }),
       listAllUsers(sb),
     ]);
     if (profilesRes.error) throw new Error('profiles: ' + profilesRes.error.message);
     if (matchesRes.error) throw new Error('matches: ' + matchesRes.error.message);
     if (agreementsRes.error) throw new Error('agreements: ' + agreementsRes.error.message);
+    if (investorsRes.error) throw new Error('investors: ' + investorsRes.error.message);
+    const investors = investorsRes.data || [];
     const profiles = profilesRes.data || [];
     const matches = matchesRes.data || [];
     const agreements = agreementsRes.data || [];
@@ -106,6 +111,7 @@ module.exports = async (req, res) => {
         totalUsers: profiles.length,
         entrepreneurs: profiles.filter(p => p.user_type === 'entrepreneur').length,
         investors: profiles.filter(p => p.user_type === 'investisseur').length,
+        verifiedInvestors: investors.filter(p => p.verification_status === 'verified').length,
         premium: profiles.filter(p => p.is_premium).length,
         totalMatches: matches.length,
         signedAgreements: signed.length,
@@ -113,6 +119,7 @@ module.exports = async (req, res) => {
         totalCommission: Math.round(totalCommission * 100) / 100,
       },
       profiles: enrichedProfiles.slice(0, 50),
+      investors: investors.map(p => ({ ...p, email: emailMap.get(p.id) || '—' })),
       matches: enrichedMatches.slice(0, 50),
       agreements: enrichedAgreements,
       generatedAt: new Date().toISOString(),

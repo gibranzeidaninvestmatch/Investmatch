@@ -43,7 +43,11 @@ SELECT t.ok((SELECT action FROM swipes WHERE swiper_id = :E1 AND swiped_id = :A1
 SELECT t.ok((SELECT count(*) FROM matches WHERE LEAST(user1_id,user2_id) = LEAST(:E1::uuid, :A2::uuid) AND GREATEST(user1_id,user2_id) = GREATEST(:E1::uuid, :A2::uuid)) = 1, 'duplicate matches collapsed');
 SELECT t.ok((SELECT count(*) FROM messages) = 2, 'messages of the removed duplicate kept');
 SELECT t.ok((SELECT count(DISTINCT match_id) FROM messages) = 1, 'messages re-attached to the kept match');
-SELECT t.ok((SELECT count(*) FROM agreements) = 1, 'one agreement per match');
+SELECT t.ok((SELECT count(*) FROM agreements WHERE entrepreneur_id = :E1 AND investor_id = :A2) = 1, 'one agreement per match');
+SELECT t.ok((SELECT count(*) FROM matches WHERE user1_id = '00000000-0000-0000-0000-0000000000a3' AND user2_id = '00000000-0000-0000-0000-0000000000e3') = 1,
+  'likes already mutual before the script get one match, even after two runs');
+SELECT t.ok((SELECT count(*) FROM agreements WHERE entrepreneur_id = '00000000-0000-0000-0000-0000000000e3' AND investor_id = '00000000-0000-0000-0000-0000000000a3') = 1,
+  'the caught-up match gets its agreement');
 SELECT t.ok((SELECT entrepreneur_signed IS FALSE AND investor_signed IS FALSE FROM agreements LIMIT 1), 'new signature columns default to false');
 
 -- ── 2. Profiles: Premium and role can't be self-assigned ──
@@ -65,6 +69,58 @@ SET ROLE service_role;
 UPDATE profiles SET is_premium = true WHERE id = '00000000-0000-0000-0000-0000000000f1';
 RESET ROLE;
 SELECT t.ok((SELECT is_premium FROM profiles WHERE id = '00000000-0000-0000-0000-0000000000f1'), 'service role (Stripe webhook) can grant Premium');
+
+-- ── 2b. Investor verification: only the server can grant it ──
+SELECT t.ok((SELECT bool_and(verification_status = 'pending' AND verified_at IS NULL) FROM profiles), 'nobody is verified after the migration');
+SET ROLE authenticated;
+SELECT t.as_user(:A1);
+UPDATE profiles SET verification_status = 'verified', verified_at = now(), location = 'Paris' WHERE id = :A1;
+RESET ROLE;
+SELECT t.ok((SELECT verification_status = 'pending' AND verified_at IS NULL AND location = 'Paris' FROM profiles WHERE id = :A1),
+  'investor cannot verify themselves by update');
+SET ROLE authenticated;
+SELECT t.as_user('00000000-0000-0000-0000-0000000000f3');
+INSERT INTO profiles (id, name, user_type, verification_status, verified_at)
+  VALUES ('00000000-0000-0000-0000-0000000000f3', 'Faux', 'investisseur', 'verified', now());
+INSERT INTO profiles (id, name, user_type, verification_status)
+  VALUES ('00000000-0000-0000-0000-0000000000f3', 'Faux', 'investisseur', 'verified')
+  ON CONFLICT (id) DO UPDATE SET verification_status = excluded.verification_status, verified_at = now();
+RESET ROLE;
+SELECT t.ok((SELECT verification_status = 'pending' AND verified_at IS NULL FROM profiles WHERE id = '00000000-0000-0000-0000-0000000000f3'),
+  'investor cannot verify themselves by insert or upsert');
+SET ROLE authenticated;
+SELECT t.as_user(:A2);
+UPDATE profiles SET verification_status = 'verified' WHERE id = :A1;
+RESET ROLE;
+SELECT t.ok((SELECT verification_status FROM profiles WHERE id = :A1) = 'pending', 'investor cannot verify someone else');
+
+SET ROLE service_role;
+UPDATE profiles SET verification_status = 'verified', verified_at = now() WHERE id = :A1;
+SELECT t.throws($$UPDATE profiles SET verification_status = 'verified' WHERE id = '00000000-0000-0000-0000-0000000000e1'$$, 'im_profiles_verification_check', 'an entrepreneur can never be verified');
+SELECT t.throws($$UPDATE profiles SET verification_status = 'autre' WHERE id = '00000000-0000-0000-0000-0000000000a1'$$, 'im_profiles_verification_check', 'unknown status refused');
+RESET ROLE;
+SELECT t.ok((SELECT verification_status FROM profiles WHERE id = :A1) = 'verified', 'service role (admin API) can verify an investor');
+
+SET ROLE authenticated;
+SELECT t.as_user(:A1);
+UPDATE profiles SET bio = 'Nouvelle bio', location = 'Lyon' WHERE id = :A1;
+SELECT t.ok((SELECT verification_status = 'verified' AND verified_at IS NOT NULL FROM profiles WHERE id = :A1), 'editing bio or location keeps the badge');
+RESET ROLE;
+-- Each reviewed field, changed alone, sends the investor back to pending
+DO $$
+DECLARE col text;
+BEGIN
+  FOREACH col IN ARRAY ARRAY['name', 'investor_type', 'ticket_min', 'ticket_max'] LOOP
+    UPDATE profiles SET verification_status = 'verified', verified_at = now() WHERE id = '00000000-0000-0000-0000-0000000000a1';
+    PERFORM set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000a1', false);
+    SET LOCAL ROLE authenticated;
+    EXECUTE format('UPDATE profiles SET %I = %L, verification_status = %L WHERE id = auth.uid()', col, 'modifié', 'verified');
+    RESET ROLE;
+    PERFORM t.ok((SELECT verification_status = 'pending' AND verified_at IS NULL FROM profiles WHERE id = '00000000-0000-0000-0000-0000000000a1'),
+      'changing ' || col || ' removes the badge');
+  END LOOP;
+END $$;
+SELECT t.as_user('');
 
 -- ── 3. Swipes: mutual like creates match + blank agreement ──
 SET ROLE authenticated;
@@ -236,6 +292,40 @@ SET ROLE authenticated;
 SELECT t.as_user(:E2);
 INSERT INTO swipes (swiper_id, swiped_id, action) VALUES (:E2, '00000000-0000-0000-0001-000000000012', 'like');
 SELECT t.ok(true, 'Premium account is not limited');
+RESET ROLE;
+
+-- ── 7. Two fictitious accounts, step by step ──
+\set ALICE '''00000000-0000-0000-0000-0000000000e4'''
+\set BASILE '''00000000-0000-0000-0000-0000000000a4'''
+INSERT INTO profiles (id, name, user_type) VALUES (:ALICE, 'Alice (test)', 'entrepreneur'), (:BASILE, 'Basile (test)', 'investisseur');
+
+SET ROLE authenticated;
+SELECT t.as_user(:ALICE);
+INSERT INTO swipes (swiper_id, swiped_id, action) VALUES (:ALICE, :BASILE, 'like')
+  ON CONFLICT (swiper_id, swiped_id) DO UPDATE SET action = excluded.action;
+SELECT t.ok((SELECT count(*) FROM matches) = 0, 'one-way like: no match for Alice');
+SELECT t.throws(format('INSERT INTO matches (user1_id, user2_id) VALUES (%L, %L)', :BASILE, :ALICE),
+  'row-level security', 'one-way like: Alice cannot create the match herself');
+SELECT t.as_user(:BASILE);
+SELECT t.ok((SELECT count(*) FROM matches) = 0, 'one-way like: no match for Basile');
+INSERT INTO swipes (swiper_id, swiped_id, action) VALUES (:BASILE, :ALICE, 'pass')
+  ON CONFLICT (swiper_id, swiped_id) DO UPDATE SET action = excluded.action;
+SELECT t.ok((SELECT count(*) FROM matches) = 0, 'like + pass: no match');
+INSERT INTO swipes (swiper_id, swiped_id, action) VALUES (:BASILE, :ALICE, 'super')
+  ON CONFLICT (swiper_id, swiped_id) DO UPDATE SET action = excluded.action;
+SELECT t.ok((SELECT count(*) FROM matches) = 1, 'mutual like: Basile sees exactly one match');
+SELECT id AS basile_match FROM matches \gset
+SELECT t.as_user(:ALICE);
+SELECT t.ok((SELECT count(*) FROM matches) = 1, 'mutual like: Alice sees exactly one match');
+SELECT t.ok((SELECT id FROM matches) = :'basile_match', 'both see the same match');
+-- Liking again, or the app's fallback insert, never adds a second one
+INSERT INTO swipes (swiper_id, swiped_id, action) VALUES (:ALICE, :BASILE, 'super')
+  ON CONFLICT (swiper_id, swiped_id) DO UPDATE SET action = excluded.action;
+SELECT t.throws(format('INSERT INTO matches (user1_id, user2_id) VALUES (%L, %L)', :ALICE, :BASILE),
+  'matches_pair_key', 'second match refused, even in the other order');
+SELECT t.ok((SELECT count(*) FROM matches) = 1, 'still exactly one match');
+SELECT t.as_user('00000000-0000-0000-0000-0000000000f1');
+SELECT t.ok((SELECT count(*) FROM matches) = 0, 'a third account sees nothing');
 RESET ROLE;
 
 SELECT t.ok(true, 'ALL SQL TESTS PASSED');

@@ -26,6 +26,15 @@ ALTER TABLE profiles   ADD COLUMN IF NOT EXISTS stripe_customer_id     text;
 ALTER TABLE profiles   ADD COLUMN IF NOT EXISTS stripe_subscription_id text;
 ALTER TABLE profiles   ADD COLUMN IF NOT EXISTS premium_since          timestamptz;
 ALTER TABLE profiles   ADD COLUMN IF NOT EXISTS created_at             timestamptz DEFAULT now();
+-- Vérification des investisseurs : 'pending' tant que l'admin n'a pas validé.
+-- Tous les comptes existants démarrent donc sans badge.
+ALTER TABLE profiles   ADD COLUMN IF NOT EXISTS verification_status    text NOT NULL DEFAULT 'pending';
+ALTER TABLE profiles   ADD COLUMN IF NOT EXISTS verified_at            timestamptz;
+ALTER TABLE profiles   DROP CONSTRAINT IF EXISTS im_profiles_verification_check;
+ALTER TABLE profiles   ADD CONSTRAINT im_profiles_verification_check CHECK (
+  verification_status = 'pending'
+  OR (verification_status = 'verified' AND user_type IS NOT DISTINCT FROM 'investisseur')
+);
 
 ALTER TABLE swipes     ADD COLUMN IF NOT EXISTS created_at             timestamptz DEFAULT now();
 ALTER TABLE matches    ADD COLUMN IF NOT EXISTS created_at             timestamptz DEFAULT now();
@@ -168,6 +177,10 @@ CREATE POLICY "profiles_delete_own" ON profiles FOR DELETE TO authenticated USIN
 
 -- Un client ne peut pas s'offrir le Premium ni changer de rôle :
 -- ces colonnes ne sont écrites que par le webhook Stripe (service role).
+-- Il ne peut pas non plus se déclarer vérifié : seul /api/verify-investor
+-- (service role, réservé à l'admin) écrit verification_status. Si un
+-- investisseur vérifié change ce que l'admin a contrôlé (nom, type, ticket),
+-- il repasse en attente : sinon le badge couvrirait des données non vérifiées.
 CREATE OR REPLACE FUNCTION public.im_profiles_guard()
 RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -179,6 +192,8 @@ BEGIN
     NEW.stripe_customer_id := NULL;
     NEW.stripe_subscription_id := NULL;
     NEW.premium_since := NULL;
+    NEW.verification_status := 'pending';
+    NEW.verified_at := NULL;
     IF NEW.user_type IS NULL OR NEW.user_type NOT IN ('entrepreneur', 'investisseur') THEN
       RAISE EXCEPTION 'Type de profil invalide.' USING ERRCODE = 'check_violation';
     END IF;
@@ -189,6 +204,14 @@ BEGIN
     NEW.stripe_subscription_id := OLD.stripe_subscription_id;
     NEW.premium_since := OLD.premium_since;
     NEW.user_type := OLD.user_type;  -- les accords en dépendent
+    IF (NEW.name, NEW.investor_type, NEW.ticket_min, NEW.ticket_max)
+       IS DISTINCT FROM (OLD.name, OLD.investor_type, OLD.ticket_min, OLD.ticket_max) THEN
+      NEW.verification_status := 'pending';
+      NEW.verified_at := NULL;
+    ELSE
+      NEW.verification_status := OLD.verification_status;
+      NEW.verified_at := OLD.verified_at;
+    END IF;
   END IF;
   RETURN NEW;
 END $$;
@@ -269,10 +292,19 @@ CREATE TRIGGER im_swipes_guard BEFORE INSERT OR UPDATE ON swipes
 
 -- Like réciproque → création automatique du match (côté base, donc même si
 -- l'autre personne n'a pas le droit de lire mes swipes).
+-- Le verrou par paire traite les deux likes l'un après l'autre : sans lui, deux
+-- likes envoyés au même instant ne se voient pas (transactions non validées) et
+-- aucun des deux ne crée le match. Il est libéré à la fin de la transaction.
 CREATE OR REPLACE FUNCTION public.im_swipes_create_match()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 BEGIN
-  IF NEW.action IN ('like', 'super') AND public.im_mutual_like(NEW.swiper_id, NEW.swiped_id) THEN
+  IF NEW.action NOT IN ('like', 'super') THEN RETURN NULL; END IF;
+
+  -- Instruction séparée : la vérification qui suit relit la base après l'attente.
+  PERFORM pg_advisory_xact_lock(hashtextextended(
+    LEAST(NEW.swiper_id, NEW.swiped_id)::text || GREATEST(NEW.swiper_id, NEW.swiped_id)::text, 0));
+
+  IF public.im_mutual_like(NEW.swiper_id, NEW.swiped_id) THEN
     INSERT INTO matches (user1_id, user2_id)
     VALUES (LEAST(NEW.swiper_id, NEW.swiped_id), GREATEST(NEW.swiper_id, NEW.swiped_id))
     ON CONFLICT DO NOTHING;
@@ -327,6 +359,19 @@ END $$;
 DROP TRIGGER IF EXISTS im_matches_create_agreement ON matches;
 CREATE TRIGGER im_matches_create_agreement AFTER INSERT ON matches
   FOR EACH ROW EXECUTE FUNCTION public.im_matches_create_agreement();
+
+-- Rattrapage : likes déjà réciproques restés sans match avant ce script (le
+-- trigger ne voit que les nouveaux swipes). Relançable : un match existant est
+-- ignoré. L'accord vierge est créé par le trigger ci-dessus.
+INSERT INTO matches (user1_id, user2_id)
+SELECT s.swiper_id, s.swiped_id
+FROM swipes s
+JOIN swipes r ON r.swiper_id = s.swiped_id AND r.swiped_id = s.swiper_id
+JOIN profiles p1 ON p1.id = s.swiper_id
+JOIN profiles p2 ON p2.id = s.swiped_id
+WHERE s.swiper_id < s.swiped_id
+  AND s.action IN ('like', 'super') AND r.action IN ('like', 'super')
+ON CONFLICT DO NOTHING;
 
 -- ─────────────────────────────────────────
 -- 6. AGREEMENTS
