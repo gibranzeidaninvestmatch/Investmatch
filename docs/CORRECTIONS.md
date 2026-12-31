@@ -138,9 +138,9 @@ Légende : 🔴 critique (argent, sécurité, fonctionnalité cassée) · 🟠 i
 
 ```bash
 npm install
-npm test            # 64 tests des fonctions /api (Supabase, Stripe et Resend simulés)
-npm run test:sql    # 55 tests de sécurité SQL sur un vrai PostgreSQL (variables PGHOST/PGUSER)
-npm run test:e2e    # 9 scénarios dans Chromium (Playwright) avec un Supabase simulé
+npm test            # 71 tests des fonctions /api (Supabase, Stripe et Resend simulés)
+npm run test:sql    # 67 tests de sécurité SQL sur un vrai PostgreSQL (variables PGHOST/PGUSER)
+npm run test:e2e    # 11 scénarios dans Chromium (Playwright) avec un Supabase simulé
 ```
 
 - **SQL** : le script part de l'ancien schéma avec des doublons, applique l'ancien `supabase-rls.sql`, puis le nouveau **deux fois** pour vérifier qu'on peut le relancer. Il vérifie ensuite chaque règle avec un utilisateur `authenticated`.
