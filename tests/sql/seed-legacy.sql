@@ -23,3 +23,11 @@ INSERT INTO agreements (match_id, entrepreneur_id, investor_id) VALUES
 INSERT INTO messages (match_id, sender_id, content) VALUES
   ('10000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-0000000000e1', 'hello'),
   ('10000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-0000000000a2', 'bonjour');
+
+-- Two people who already like each other but never got a match (old bug)
+INSERT INTO profiles (id, name, user_type) VALUES
+  ('00000000-0000-0000-0000-0000000000e3', 'Entrepreneur 3', 'entrepreneur'),
+  ('00000000-0000-0000-0000-0000000000a3', 'Investisseur 3', 'investisseur');
+INSERT INTO swipes (swiper_id, swiped_id, action) VALUES
+  ('00000000-0000-0000-0000-0000000000e3', '00000000-0000-0000-0000-0000000000a3', 'like'),
+  ('00000000-0000-0000-0000-0000000000a3', '00000000-0000-0000-0000-0000000000e3', 'super');

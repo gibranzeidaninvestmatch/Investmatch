@@ -292,10 +292,19 @@ CREATE TRIGGER im_swipes_guard BEFORE INSERT OR UPDATE ON swipes
 
 -- Like réciproque → création automatique du match (côté base, donc même si
 -- l'autre personne n'a pas le droit de lire mes swipes).
+-- Le verrou par paire traite les deux likes l'un après l'autre : sans lui, deux
+-- likes envoyés au même instant ne se voient pas (transactions non validées) et
+-- aucun des deux ne crée le match. Il est libéré à la fin de la transaction.
 CREATE OR REPLACE FUNCTION public.im_swipes_create_match()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 BEGIN
-  IF NEW.action IN ('like', 'super') AND public.im_mutual_like(NEW.swiper_id, NEW.swiped_id) THEN
+  IF NEW.action NOT IN ('like', 'super') THEN RETURN NULL; END IF;
+
+  -- Instruction séparée : la vérification qui suit relit la base après l'attente.
+  PERFORM pg_advisory_xact_lock(hashtextextended(
+    LEAST(NEW.swiper_id, NEW.swiped_id)::text || GREATEST(NEW.swiper_id, NEW.swiped_id)::text, 0));
+
+  IF public.im_mutual_like(NEW.swiper_id, NEW.swiped_id) THEN
     INSERT INTO matches (user1_id, user2_id)
     VALUES (LEAST(NEW.swiper_id, NEW.swiped_id), GREATEST(NEW.swiper_id, NEW.swiped_id))
     ON CONFLICT DO NOTHING;
@@ -350,6 +359,19 @@ END $$;
 DROP TRIGGER IF EXISTS im_matches_create_agreement ON matches;
 CREATE TRIGGER im_matches_create_agreement AFTER INSERT ON matches
   FOR EACH ROW EXECUTE FUNCTION public.im_matches_create_agreement();
+
+-- Rattrapage : likes déjà réciproques restés sans match avant ce script (le
+-- trigger ne voit que les nouveaux swipes). Relançable : un match existant est
+-- ignoré. L'accord vierge est créé par le trigger ci-dessus.
+INSERT INTO matches (user1_id, user2_id)
+SELECT s.swiper_id, s.swiped_id
+FROM swipes s
+JOIN swipes r ON r.swiper_id = s.swiped_id AND r.swiped_id = s.swiper_id
+JOIN profiles p1 ON p1.id = s.swiper_id
+JOIN profiles p2 ON p2.id = s.swiped_id
+WHERE s.swiper_id < s.swiped_id
+  AND s.action IN ('like', 'super') AND r.action IN ('like', 'super')
+ON CONFLICT DO NOTHING;
 
 -- ─────────────────────────────────────────
 -- 6. AGREEMENTS

@@ -130,7 +130,8 @@ test('InvestMatch app (navigateur)', { skip }, async (t) => {
     await page.fill('#chat-input', 'Bonjour Olivia');
     await page.click('#send-btn');
     await page.waitForSelector('.msg-bubble.sent >> text=Bonjour Olivia');
-    assert.equal(await page.evaluate(() => __IM_DB__.messages.length), 1);
+    // The bubble shows before the write completes: wait for the write itself
+    await page.waitForFunction(() => __IM_DB__.messages.length === 1);
 
     // Too long: explained instead of silently ignored, nothing sent
     await page.evaluate(() => { document.getElementById('chat-input').value = 'x'.repeat(2001); });
@@ -160,6 +161,21 @@ test('InvestMatch app (navigateur)', { skip }, async (t) => {
     assert.equal(seal.auth, 'Bearer test-access-token');
     assert.deepEqual(JSON.parse(seal.body), { matchId: agr.match_id, action: 'propose', amount: '300 000 €', conditions: '8 % du capital' });
 
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  await t.test('I liked first → the other likes back → match appears live, once', async () => {
+    const s = seed();
+    s.tables.swipes = [{ id: 's1', swiper_id: ME, swiped_id: I2, action: 'like', created_at: new Date().toISOString() }];
+    const { page, context, errors } = await openApp(browser, { seedData: s });
+    await page.waitForSelector('.profile-card.top');
+    assert.equal(await page.textContent('#stat-matches'), '0');
+    await page.evaluate(([a, b]) => __IM_SIMULATE__.insert('swipes', { swiper_id: a, swiped_id: b, action: 'like' }), [I2, ME]);
+    await page.waitForSelector('#match-popup.show', { timeout: 5000 });
+    assert.equal(await page.textContent('#popup-name'), 'Bruno');
+    assert.equal(await page.locator('#matches-grid .match-card').count(), 1);
+    assert.equal(await page.evaluate(() => __IM_DB__.matches.length), 1);
     assert.deepEqual(errors, []);
     await context.close();
   });

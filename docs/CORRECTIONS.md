@@ -59,6 +59,8 @@ Légende : 🔴 critique (argent, sécurité, fonctionnalité cassée) · 🟠 i
 | | Bug | Correction |
 |---|---|---|
 | 🔴 | **Les matchs mutuels n'étaient jamais détectés.** Le navigateur lisait le swipe de l'autre personne, ce que le RLS interdit. | Un trigger SQL crée le match dès que les deux likes existent, puis un accord NDA vierge. Côté app, une création de secours n'est acceptée par la base **que** si les deux likes existent. |
+| 🔴 | **Deux likes envoyés au même instant ne créaient aucun match** : chaque transaction ignorait le like de l'autre, pas encore validé. | Le trigger verrouille la paire et traite les deux likes l'un après l'autre. |
+| 🟠 | Les personnes qui s'étaient **déjà likées** avant la correction seraient restées sans match, car le trigger ne réagit qu'aux nouveaux likes. | Le script crée une fois les matchs manquants, avec leur accord vierge. |
 | 🔴 | Le navigateur créait les matchs lui-même (bloqué par le RLS, ou possible avec n'importe qui si une policy d'insertion avait été ajoutée). | Policy `matches_insert_mutual` : impossible de « matcher » quelqu'un qui ne vous a pas liké. |
 | 🔴 | **La limite de 10 likes par jour** n'existait que dans le navigateur. | Le trigger `im_swipes_guard` l'applique en base (heure de Paris). L'app réaffiche la carte et propose le Premium quand la limite est atteinte. |
 | 🟠 | Les **likes reçus** n'apparaissaient jamais : le RLS les cachait, et les super likes étaient ignorés. | Policy `swipes_select_received` (likes et super likes uniquement, jamais les « pass »). Les super likes sont maintenant affichés. |
@@ -139,8 +141,8 @@ Légende : 🔴 critique (argent, sécurité, fonctionnalité cassée) · 🟠 i
 ```bash
 npm install
 npm test            # 71 tests des fonctions /api (Supabase, Stripe et Resend simulés)
-npm run test:sql    # 67 tests de sécurité SQL sur un vrai PostgreSQL (variables PGHOST/PGUSER)
-npm run test:e2e    # 11 scénarios dans Chromium (Playwright) avec un Supabase simulé
+npm run test:sql    # 79 tests de sécurité SQL sur un vrai PostgreSQL (variables PGHOST/PGUSER)
+npm run test:e2e    # 12 scénarios dans Chromium (Playwright) avec un Supabase simulé
 ```
 
 - **SQL** : le script part de l'ancien schéma avec des doublons, applique l'ancien `supabase-rls.sql`, puis le nouveau **deux fois** pour vérifier qu'on peut le relancer. Il vérifie ensuite chaque règle avec un utilisateur `authenticated`.
