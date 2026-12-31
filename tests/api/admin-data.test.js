@@ -20,6 +20,18 @@ test('check=1 tells the app whether to show the admin tab (case-insensitive)', a
   assert.equal((await call(handler, { method: 'GET', query: { check: '1' } })).statusCode, 401);
 });
 
+test('investors to verify: all of them, with email and status, beyond the 50-row users table', async () => {
+  const { db, handler } = setup();
+  for (let n = 0; n < 60; n++) db.tables.profiles.push({ id: `p-${n}`, name: `Inv ${n}`, user_type: 'investisseur', verification_status: 'pending' });
+  db.tables.profiles.find(p => p.id === IDS.i).verification_status = 'verified';
+  const { body } = await call(handler, { method: 'GET', token: 'tok-i' });
+  assert.equal(body.profiles.length, 50);
+  assert.equal(body.investors.length, 62);
+  assert.ok(body.investors.every(p => p.user_type === 'investisseur'));
+  assert.equal(body.investors.find(p => p.id === IDS.i).email, 'investor@example.test');
+  assert.equal(body.stats.verifiedInvestors, 1);
+});
+
 test('dashboard is refused to non-admins', async () => {
   const { handler } = setup();
   assert.equal((await call(handler, { method: 'GET', token: 'tok-e' })).statusCode, 403);

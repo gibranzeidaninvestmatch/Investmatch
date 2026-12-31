@@ -70,6 +70,58 @@ UPDATE profiles SET is_premium = true WHERE id = '00000000-0000-0000-0000-000000
 RESET ROLE;
 SELECT t.ok((SELECT is_premium FROM profiles WHERE id = '00000000-0000-0000-0000-0000000000f1'), 'service role (Stripe webhook) can grant Premium');
 
+-- ── 2b. Investor verification: only the server can grant it ──
+SELECT t.ok((SELECT bool_and(verification_status = 'pending' AND verified_at IS NULL) FROM profiles), 'nobody is verified after the migration');
+SET ROLE authenticated;
+SELECT t.as_user(:A1);
+UPDATE profiles SET verification_status = 'verified', verified_at = now(), location = 'Paris' WHERE id = :A1;
+RESET ROLE;
+SELECT t.ok((SELECT verification_status = 'pending' AND verified_at IS NULL AND location = 'Paris' FROM profiles WHERE id = :A1),
+  'investor cannot verify themselves by update');
+SET ROLE authenticated;
+SELECT t.as_user('00000000-0000-0000-0000-0000000000f3');
+INSERT INTO profiles (id, name, user_type, verification_status, verified_at)
+  VALUES ('00000000-0000-0000-0000-0000000000f3', 'Faux', 'investisseur', 'verified', now());
+INSERT INTO profiles (id, name, user_type, verification_status)
+  VALUES ('00000000-0000-0000-0000-0000000000f3', 'Faux', 'investisseur', 'verified')
+  ON CONFLICT (id) DO UPDATE SET verification_status = excluded.verification_status, verified_at = now();
+RESET ROLE;
+SELECT t.ok((SELECT verification_status = 'pending' AND verified_at IS NULL FROM profiles WHERE id = '00000000-0000-0000-0000-0000000000f3'),
+  'investor cannot verify themselves by insert or upsert');
+SET ROLE authenticated;
+SELECT t.as_user(:A2);
+UPDATE profiles SET verification_status = 'verified' WHERE id = :A1;
+RESET ROLE;
+SELECT t.ok((SELECT verification_status FROM profiles WHERE id = :A1) = 'pending', 'investor cannot verify someone else');
+
+SET ROLE service_role;
+UPDATE profiles SET verification_status = 'verified', verified_at = now() WHERE id = :A1;
+SELECT t.throws($$UPDATE profiles SET verification_status = 'verified' WHERE id = '00000000-0000-0000-0000-0000000000e1'$$, 'im_profiles_verification_check', 'an entrepreneur can never be verified');
+SELECT t.throws($$UPDATE profiles SET verification_status = 'autre' WHERE id = '00000000-0000-0000-0000-0000000000a1'$$, 'im_profiles_verification_check', 'unknown status refused');
+RESET ROLE;
+SELECT t.ok((SELECT verification_status FROM profiles WHERE id = :A1) = 'verified', 'service role (admin API) can verify an investor');
+
+SET ROLE authenticated;
+SELECT t.as_user(:A1);
+UPDATE profiles SET bio = 'Nouvelle bio', location = 'Lyon' WHERE id = :A1;
+SELECT t.ok((SELECT verification_status = 'verified' AND verified_at IS NOT NULL FROM profiles WHERE id = :A1), 'editing bio or location keeps the badge');
+RESET ROLE;
+-- Each reviewed field, changed alone, sends the investor back to pending
+DO $$
+DECLARE col text;
+BEGIN
+  FOREACH col IN ARRAY ARRAY['name', 'investor_type', 'ticket_min', 'ticket_max'] LOOP
+    UPDATE profiles SET verification_status = 'verified', verified_at = now() WHERE id = '00000000-0000-0000-0000-0000000000a1';
+    PERFORM set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000a1', false);
+    SET LOCAL ROLE authenticated;
+    EXECUTE format('UPDATE profiles SET %I = %L, verification_status = %L WHERE id = auth.uid()', col, 'modifié', 'verified');
+    RESET ROLE;
+    PERFORM t.ok((SELECT verification_status = 'pending' AND verified_at IS NULL FROM profiles WHERE id = '00000000-0000-0000-0000-0000000000a1'),
+      'changing ' || col || ' removes the badge');
+  END LOOP;
+END $$;
+SELECT t.as_user('');
+
 -- ── 3. Swipes: mutual like creates match + blank agreement ──
 SET ROLE authenticated;
 SELECT t.as_user(:A1);

@@ -13,6 +13,10 @@ Plateforme de mise en relation entrepreneurs / investisseurs : swipe, match, sig
 | `supabase-rls.sql` | Sécurité de la base : RLS, contraintes, triggers. **À exécuter dans Supabase** |
 | `sw.js`, `manifest.json` | PWA |
 
+## Vérification des investisseurs
+
+Le badge « vérifié » est donné à la main par l'admin : voir **[docs/VERIFICATION.md](docs/VERIFICATION.md)**.
+
 ## Corrections et mise en production
 
 Voir **[docs/CORRECTIONS.md](docs/CORRECTIONS.md)** : la liste des bugs corrigés, le script SQL à exécuter, les variables d'environnement et les événements du webhook Stripe.
