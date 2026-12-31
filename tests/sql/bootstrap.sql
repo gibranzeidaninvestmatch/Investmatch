@@ -47,6 +47,8 @@ CREATE TABLE messages (
   created_at timestamptz DEFAULT now()
 );
 GRANT USAGE ON SCHEMA public TO authenticated, anon, service_role;
-GRANT ALL ON ALL TABLES IN SCHEMA public TO authenticated, service_role;
+-- Like Supabase, anon gets the same grants: only RLS and REVOKE hold it back.
+GRANT ALL ON ALL TABLES IN SCHEMA public TO authenticated, anon, service_role;
 GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO authenticated, service_role;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO authenticated, service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO authenticated, anon, service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO authenticated, anon, service_role;

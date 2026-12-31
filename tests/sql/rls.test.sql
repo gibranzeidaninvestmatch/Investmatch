@@ -6,7 +6,7 @@
 \pset format unaligned
 
 CREATE SCHEMA IF NOT EXISTS t;
-GRANT USAGE ON SCHEMA t TO authenticated, service_role;
+GRANT USAGE ON SCHEMA t TO authenticated, anon, service_role;
 
 CREATE OR REPLACE FUNCTION t.ok(cond boolean, label text) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
@@ -25,12 +25,12 @@ BEGIN
   END;
   RAISE EXCEPTION 'FAIL: % (no error raised)', label;
 END $$;
-GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA t TO authenticated, service_role;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA t TO authenticated, anon, service_role;
 
 CREATE OR REPLACE FUNCTION t.as_user(uid text) RETURNS void LANGUAGE sql AS $$
   SELECT set_config('request.jwt.claim.sub', uid, false);
 $$;
-GRANT EXECUTE ON FUNCTION t.as_user(text) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION t.as_user(text) TO authenticated, anon, service_role;
 
 \set E1 '''00000000-0000-0000-0000-0000000000e1'''
 \set E2 '''00000000-0000-0000-0000-0000000000e2'''
@@ -103,7 +103,47 @@ SELECT t.as_user(:E2);
 SELECT t.throws($$INSERT INTO matches (user1_id, user2_id) VALUES ('00000000-0000-0000-0000-0000000000a2', '00000000-0000-0000-0000-0000000000e2')$$, 'row-level security', 'client cannot force a match');
 RESET ROLE;
 
--- ── 5. Agreements: only your own signature ──
+-- ── 5a. Agreements: a third party gets nothing ──
+SELECT id AS agr, match_id AS mat FROM agreements WHERE entrepreneur_id = :E1 AND investor_id = :A1 \gset
+CREATE TEMP TABLE before_attack AS SELECT * FROM agreements;
+
+SET ROLE authenticated;
+SELECT t.as_user(:E2);
+SELECT t.ok((SELECT count(*) FROM agreements WHERE id = :'agr') = 0, 'outsider cannot read the agreement');
+SELECT t.ok((SELECT count(*) FROM matches WHERE id = :'mat') = 0, 'outsider cannot read the match');
+UPDATE agreements SET entrepreneur_signed = true;
+UPDATE agreements SET investor_signed = true WHERE id = :'agr';
+DELETE FROM agreements;
+SELECT t.throws(format($$INSERT INTO agreements (match_id, entrepreneur_id, investor_id) VALUES (%L, %L, %L)$$, :'mat', :E2, :A1),
+  'sans match', 'outsider cannot attach an agreement to someone else''s match');
+SELECT t.ok(NOT im_mutual_like(:E1, :A1), 'outsider cannot learn who liked whom');
+RESET ROLE;
+
+SET ROLE anon;
+SELECT t.as_user('');
+SELECT t.ok((SELECT count(*) FROM agreements) = 0, 'anonymous visitor cannot read agreements');
+UPDATE agreements SET entrepreneur_signed = true, investor_signed = true;
+DELETE FROM agreements;
+SELECT t.throws(format($$SELECT im_match_unlocked(%L)$$, :'mat'), 'permission denied', 'anonymous visitor cannot query the signature state');
+SELECT t.throws(format($$SELECT im_mutual_like(%L, %L)$$, :E1, :A1), 'permission denied', 'anonymous visitor cannot query likes');
+RESET ROLE;
+SELECT t.ok(NOT EXISTS ((TABLE agreements EXCEPT TABLE before_attack) UNION ALL (TABLE before_attack EXCEPT TABLE agreements)),
+  'agreements are untouched after outsider and anonymous attacks');
+
+-- The investor cannot sign for the entrepreneur either, nor delete the agreement
+SET ROLE authenticated;
+SELECT t.as_user(:A1);
+SELECT t.throws(format($$UPDATE agreements SET entrepreneur_signed = true WHERE id = %L$$, :'agr'),
+  'propre signature', 'investor cannot sign for the entrepreneur');
+SELECT t.throws(format($$UPDATE agreements SET investor_signed = NULL WHERE id = %L$$, :'agr'),
+  'retirée', 'signature cannot be set to NULL (legacy "signed" state)');
+SELECT t.throws(format($$UPDATE agreements SET entrepreneur_id = %L WHERE id = %L$$, :A1, :'agr'),
+  'propre signature', 'cannot swap the parties');
+DELETE FROM agreements WHERE id = :'agr';
+SELECT t.ok((SELECT count(*) FROM agreements WHERE id = :'agr') = 1, 'a party cannot delete the agreement');
+RESET ROLE;
+
+-- ── 5b. Agreements: only your own signature ──
 SET ROLE authenticated;
 SELECT t.as_user(:E1);
 SELECT t.throws($$UPDATE agreements SET entrepreneur_signed = true, investor_signed = true WHERE entrepreneur_id = '00000000-0000-0000-0000-0000000000e1' AND investor_id = '00000000-0000-0000-0000-0000000000a1'$$,
@@ -115,7 +155,7 @@ SELECT t.throws($$UPDATE agreements SET agreement_hash = 'x', signed_at = now() 
 SELECT t.throws($$INSERT INTO messages (match_id, sender_id, content) SELECT match_id, '00000000-0000-0000-0000-0000000000e1', 'avant signature' FROM agreements WHERE investor_id = '00000000-0000-0000-0000-0000000000a1'$$,
   'row-level security', 'no message before both signatures');
 UPDATE agreements SET entrepreneur_signed = true WHERE entrepreneur_id = :E1 AND investor_id = :A1;
-SELECT t.ok((SELECT entrepreneur_signed FROM agreements WHERE entrepreneur_id = :E1 AND investor_id = :A1), 'party can sign');
+SELECT t.ok((SELECT entrepreneur_signed AND NOT investor_signed FROM agreements WHERE entrepreneur_id = :E1 AND investor_id = :A1), 'party can sign, for itself only');
 SELECT t.throws($$UPDATE agreements SET entrepreneur_signed = false WHERE entrepreneur_id = '00000000-0000-0000-0000-0000000000e1' AND investor_id = '00000000-0000-0000-0000-0000000000a1'$$,
   'retirée', 'signature cannot be withdrawn');
 SELECT t.throws($$INSERT INTO messages (match_id, sender_id, content) SELECT match_id, '00000000-0000-0000-0000-0000000000e1', 'une seule signature' FROM agreements WHERE investor_id = '00000000-0000-0000-0000-0000000000a1'$$,
@@ -133,6 +173,15 @@ SELECT t.throws(format($$INSERT INTO messages (match_id, sender_id, content) SEL
   'row-level security', 'blank message refused');
 SELECT t.throws(format($$INSERT INTO messages (match_id, sender_id, content) SELECT match_id, %L, 'usurpation' FROM agreements WHERE investor_id = %L$$, :E1, :A1),
   'row-level security', 'cannot send as the other party');
+RESET ROLE;
+
+SET ROLE authenticated;
+SELECT t.as_user(:E2);
+SELECT t.ok(NOT im_match_unlocked(:'mat'), 'outsider cannot learn that the agreement is signed');
+SELECT t.throws(format($$INSERT INTO messages (match_id, sender_id, content) VALUES (%L, %L, 'intrus')$$, :'mat', :E2),
+  'row-level security', 'outsider cannot write in the chat');
+SELECT t.as_user(:A1);
+SELECT t.ok(im_match_unlocked(:'mat'), 'a party still sees its agreement as signed');
 RESET ROLE;
 
 -- Client-created agreement (fallback path) is always blank

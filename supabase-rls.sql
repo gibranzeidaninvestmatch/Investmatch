@@ -117,10 +117,16 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
   SELECT current_user IN ('authenticated', 'anon');
 $$;
 
+-- Les deux fonctions suivantes lisent des lignes que le RLS cache, et Supabase
+-- expose toute fonction du schéma public via /rest/v1/rpc. Elles ne répondent
+-- donc « vrai » qu'à une personne concernée (auth.uid() est NULL pour le
+-- service role et le SQL Editor), et le rôle anon ne peut pas les appeler.
+
 -- Les deux personnes se sont likées (like ou super like) l'une l'autre.
 CREATE OR REPLACE FUNCTION public.im_mutual_like(a uuid, b uuid)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
-  SELECT EXISTS (SELECT 1 FROM swipes WHERE swiper_id = a AND swiped_id = b AND action IN ('like', 'super'))
+  SELECT (auth.uid() IS NULL OR auth.uid() IN (a, b))
+     AND EXISTS (SELECT 1 FROM swipes WHERE swiper_id = a AND swiped_id = b AND action IN ('like', 'super'))
      AND EXISTS (SELECT 1 FROM swipes WHERE swiper_id = b AND swiped_id = a AND action IN ('like', 'super'));
 $$;
 
@@ -131,12 +137,16 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS
   SELECT EXISTS (
     SELECT 1 FROM agreements a
     WHERE a.match_id = p_match_id
+      AND (auth.uid() IS NULL OR auth.uid() IN (a.entrepreneur_id, a.investor_id))
       AND (
         (a.entrepreneur_signed IS TRUE AND a.investor_signed IS TRUE)
         OR (a.signed_at IS NOT NULL AND a.entrepreneur_signed IS NULL AND a.investor_signed IS NULL)
       )
   );
 $$;
+
+REVOKE EXECUTE ON FUNCTION public.im_mutual_like(uuid, uuid), public.im_match_unlocked(uuid) FROM PUBLIC, anon;
+GRANT  EXECUTE ON FUNCTION public.im_mutual_like(uuid, uuid), public.im_match_unlocked(uuid) TO authenticated, service_role;
 
 -- ─────────────────────────────────────────
 -- 3. PROFILES
@@ -381,8 +391,10 @@ BEGIN
   IF (to_jsonb(NEW) - v_flag) IS DISTINCT FROM (to_jsonb(OLD) - v_flag) THEN
     RAISE EXCEPTION 'Seule votre propre signature peut être modifiée.' USING ERRCODE = 'insufficient_privilege';
   END IF;
-  IF COALESCE((to_jsonb(OLD) ->> v_flag)::boolean, false) = true
-     AND COALESCE((to_jsonb(NEW) ->> v_flag)::boolean, false) = false THEN
+  -- Seule transition permise : → true. NULL est refusé aussi, car deux
+  -- signatures NULL + une date signifient « ancien accord signé des deux côtés ».
+  IF (to_jsonb(NEW) -> v_flag) IS DISTINCT FROM (to_jsonb(OLD) -> v_flag)
+     AND (to_jsonb(NEW) ->> v_flag)::boolean IS NOT TRUE THEN
     RAISE EXCEPTION 'Une signature ne peut pas être retirée.' USING ERRCODE = 'insufficient_privilege';
   END IF;
   RETURN NEW;

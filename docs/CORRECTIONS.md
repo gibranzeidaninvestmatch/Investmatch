@@ -79,6 +79,8 @@ Légende : 🔴 critique (argent, sécurité, fonctionnalité cassée) · 🟠 i
 | 🔴 | **`/api/send-nda` sans authentification** : n'importe qui pouvait marquer n'importe quel accord comme signé par les deux parties, changer le montant (et donc la commission) et envoyer des emails aux deux personnes. | Il faut être connecté et faire partie du match. Le serveur relit les signatures **en base** et ignore le body. La finalisation est atomique : les emails partent une seule fois, même si les deux parties signent en même temps. |
 | 🔴 | **`/api/download-nda` sans authentification** : le PDF, avec les emails des deux parties, était téléchargeable par n'importe qui connaissant l'identifiant du match. | Authentification obligatoire, et réservé aux deux parties du match. |
 | 🔴 | Depuis le navigateur, une partie pouvait signer à la place de l'autre (`investor_signed = true`), modifier `terms`, le hash ou la date. | Le trigger `im_agreements_guard` n'autorise que **sa propre** signature, de `false` à `true`, et une signature ne peut pas être retirée. Le reste est réservé au serveur. |
+| 🟠 | Une partie pouvait remettre sa signature à `NULL`. Or deux signatures `NULL` avec une date signifient « ancien accord signé des deux côtés » : selon les données existantes, l'accord pouvait passer pour signé. | `im_agreements_guard` n'accepte que le passage à `true`. |
+| 🟠 | Les fonctions SQL `im_match_unlocked` et `im_mutual_like` répondaient à n'importe qui, même sans compte : un tiers pouvait savoir si un accord était signé ou qui avait liké qui. | Elles ne répondent « vrai » qu'aux personnes concernées et sont interdites au rôle `anon`. |
 | 🔴 | **On pouvait écrire dans le chat sans avoir signé** : le verrou n'existait que dans l'interface. | Policy `messages_insert_signed` : il faut un accord signé des deux côtés, et un message de 1 à 2000 caractères. |
 | 🟠 | Si les deux parties signaient presque en même temps, le contrat n'était jamais finalisé ni envoyé. | L'état est relu après sa propre signature. Un accord signé mais non finalisé est finalisé automatiquement à l'ouverture du chat. |
 | 🟠 | **Sceller un NCNDA avec montant** : une seule partie fixait le montant et le serveur marquait les deux comme signataires. Ce bouton n'était de toute façon branché nulle part. | Nouveau flux `/api/seal-agreement` : une partie **propose** (montant et conditions), l'autre **accepte** ou refuse. À l'acceptation, le NCNDA est haché, daté et envoyé en PDF. Le bouton « ✦ Sceller l'accord » est ajouté dans le chat. |
@@ -136,8 +138,8 @@ Légende : 🔴 critique (argent, sécurité, fonctionnalité cassée) · 🟠 i
 
 ```bash
 npm install
-npm test            # 45 tests des fonctions /api (Supabase, Stripe et Resend simulés)
-npm run test:sql    # 40 tests de sécurité SQL sur un vrai PostgreSQL (variables PGHOST/PGUSER)
+npm test            # 64 tests des fonctions /api (Supabase, Stripe et Resend simulés)
+npm run test:sql    # 55 tests de sécurité SQL sur un vrai PostgreSQL (variables PGHOST/PGUSER)
 npm run test:e2e    # 9 scénarios dans Chromium (Playwright) avec un Supabase simulé
 ```
 
@@ -157,6 +159,7 @@ select tablename, policyname, cmd from pg_policies where schemaname = 'public' o
 
 ## Limites connues
 
+- Les accords finalisés **avant** cette correction ont pu être marqués « signés par les deux parties » par l'ancien `/api/send-nda` sans que ce soit vrai, et rien en base ne permet de distinguer ces cas. Le script ne les modifie pas : en cas de doute sur un accord important, faites-le signer à nouveau.
 - Les comptes gratuits ne voient que 3 likes reçus, mais c'est une limite **d'affichage** : la base autorise techniquement la lecture de tous. Pour la rendre stricte, il faudrait passer par une fonction serveur.
 - Le limiteur de débit des fonctions `/api` est en mémoire, donc propre à chaque instance Vercel. Pour une limite stricte, il faudrait un stockage partagé (Upstash/Redis).
 - `vercel.json` redirige `/` vers l'app, donc la page d'accueil `index.html` n'est accessible que via `/index.html`. C'est un choix produit, que je n'ai pas modifié.
