@@ -105,7 +105,14 @@
       }
       if (this.op === 'update') {
         const hit = rows.filter(match);
-        hit.forEach(r => { const old = { ...r }; Object.assign(r, this.payload); afterWrite(this.table, r, 'UPDATE', old); });
+        hit.forEach(r => {
+          const old = { ...r };
+          Object.assign(r, this.payload);
+          if (this.table === 'profiles') { // im_profiles_guard
+            const same = ['name', 'investor_type', 'ticket_min', 'ticket_max'].every(k => r[k] === old[k]);
+            r.verification_status = same ? old.verification_status : 'pending';
+          }
+          afterWrite(this.table, r, 'UPDATE', old); });
         return { data: this.mode ? hit[0] : hit, error: null };
       }
       let out = rows.filter(match);

@@ -105,6 +105,29 @@ async function requireUser(req, res, sb) {
   return user;
 }
 
+const normalizeEmail = e => String(e || '').trim().toLowerCase();
+
+/** True when the user is the administrator set in ADMIN_EMAIL. */
+function isAdminUser(user) {
+  const adminEmail = normalizeEmail(process.env.ADMIN_EMAIL);
+  return !!adminEmail && normalizeEmail(user?.email) === adminEmail;
+}
+
+/** Like requireUser, but also refuses anyone who is not the administrator. */
+async function requireAdmin(req, res, sb) {
+  const user = await requireUser(req, res, sb);
+  if (!user) return null;
+  if (!normalizeEmail(process.env.ADMIN_EMAIL)) {
+    res.status(503).json({ error: 'ADMIN_EMAIL non configuré.' });
+    return null;
+  }
+  if (!isAdminUser(user)) {
+    res.status(403).json({ error: 'Accès refusé.' });
+    return null;
+  }
+  return user;
+}
+
 module.exports = {
   isValidUUID,
   allowedOrigins,
@@ -115,5 +138,7 @@ module.exports = {
   getStripe,
   getResend,
   requireUser,
+  requireAdmin,
+  isAdminUser,
   __setFactories,
 };

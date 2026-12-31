@@ -40,7 +40,7 @@ function seed({ premium = false } = {}) {
   };
 }
 
-async function openApp(browser, { query = '', seedData = seed(), admin = false } = {}) {
+async function openApp(browser, { query = '', seedData = seed(), admin = false, api = {} } = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   await context.addInitScript(s => {
     window.__IM_SEED__ = s;
@@ -62,6 +62,7 @@ async function openApp(browser, { query = '', seedData = seed(), admin = false }
     if (url.pathname.startsWith('/api/')) {
       const req = route.request();
       apiCalls.push({ path: url.pathname, query: url.search, method: req.method(), auth: req.headers()['authorization'], body: req.postData() });
+      if (api[url.pathname]) return route.fulfill(api[url.pathname](url, req));
       if (url.pathname === '/api/admin-data') return route.fulfill({ json: { admin } });
       if (url.pathname === '/api/download-nda') return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4 test' });
       return route.fulfill({ json: { ok: true, finalized: true, proposal: { id: 'p1' } } });
@@ -220,6 +221,101 @@ test('InvestMatch app (navigateur)', { skip }, async (t) => {
     await page.waitForTimeout(500);
     assert.equal(await page.textContent('.profile-card.top .card-name'), "Olivia O'Neil", 'card comes back when the like is refused');
     assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  await t.test('verified badge: only on an investor validated by the admin', async () => {
+    const s = seed();
+    s.tables.profiles.find(p => p.id === I1).verification_status = 'verified';
+    s.tables.profiles.find(p => p.id === I2).verification_status = 'pending'; // I3 has no status at all
+    const matches = { [I1]: '00000000-0000-4000-8000-0000000000c1', [I2]: '00000000-0000-4000-8000-0000000000c2' };
+    const { page, context, errors } = await openApp(browser, { seedData: s });
+    await page.waitForSelector('.profile-card.top');
+
+    const cards = await page.$$eval('.profile-card', els => Object.fromEntries(els.map(e => [e.dataset.profileId, e.querySelector('.card-type-badge').textContent])));
+    assert.deepEqual(cards, { [I1]: 'Investisseur vérifié ✓', [I2]: 'Investisseur', [I3]: 'Investisseur' });
+
+    for (const [id, label] of [[I1, 'Investisseur vérifié ✓'], [I2, 'Investisseur'], [I3, 'Investisseur']]) {
+      await page.evaluate(pid => showProfileDetail(allDiscoverProfiles.find(p => p.id === pid)), id);
+      assert.equal(await page.textContent('#detail-card-inner .card-type-badge'), label);
+      await page.evaluate(() => closeProfileDetail());
+    }
+
+    for (const [id, count] of [[I1, 1], [I2, 0]]) {
+      await page.evaluate(([m, me, o]) => {
+        __IM_DB__.matches.push({ id: m, user1_id: me, user2_id: o, created_at: new Date().toISOString() });
+        __IM_DB__.agreements.push({ id: 'agr-' + m, match_id: m, entrepreneur_id: me, investor_id: o, type: 'nda', terms: {}, entrepreneur_signed: true, investor_signed: true, agreement_hash: 'h', signed_at: new Date().toISOString() });
+        return openMatchChat(m, o);
+      }, [matches[id], ME, id]);
+      await page.waitForSelector('#chat-input');
+      assert.equal(await page.locator('.chat-verified').count(), count, `chat badge for ${id}`);
+    }
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  await t.test('investor: own status shown, badge lost when a reviewed field changes; entrepreneurs never badged', async () => {
+    const s = seed();
+    s.session.user.user_metadata.user_type = 'investisseur';
+    Object.assign(s.tables.profiles.find(p => p.id === ME), { user_type: 'investisseur', investor_type: 'Business Angel', ticket_min: '50k €', ticket_max: '500k €', verification_status: 'verified' });
+    // Forged status on an entrepreneur: must still show no badge
+    Object.assign(s.tables.profiles.find(p => p.id === I2), { user_type: 'entrepreneur', amount: '50k – 150k €', verification_status: 'verified' });
+    const { page, context, errors } = await openApp(browser, { seedData: s });
+    await page.waitForSelector('.profile-card.top');
+    assert.equal(await page.textContent('.profile-card.top .card-type-badge'), 'Entrepreneur');
+
+    await page.evaluate(() => { showPage('profile'); openProfileEdit(); });
+    assert.match(await page.textContent('#ph-verification'), /Investisseur vérifié/);
+    assert.equal(await page.isVisible('#ep-verif-note'), true);
+    await page.selectOption('#ep-ticket-max', '1M€+');
+    await page.click('#edit-save-btn');
+    await page.waitForSelector('.toast >> text=nouvelle validation');
+    assert.match(await page.textContent('#ph-verification'), /Vérification en attente/);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  await t.test('admin validates then withdraws an investor from the dashboard', async () => {
+    const inv = { id: I2, name: 'Bruno <VC>', email: 'bruno@example.test', user_type: 'investisseur', investor_type: 'Fonds VC', ticket_min: '250k €', ticket_max: '1M€+', verification_status: 'pending', verified_at: null };
+    let failNext = false;
+    const api = {
+      '/api/admin-data': url => ({ json: url.searchParams.get('check') ? { admin: true } : {
+        stats: { totalUsers: 1, entrepreneurs: 0, investors: 1, verifiedInvestors: inv.verification_status === 'verified' ? 1 : 0, premium: 0, totalMatches: 0, signedAgreements: 0, pendingAgreements: 0, totalCommission: 0 },
+        profiles: [inv], investors: [inv], matches: [], agreements: [], generatedAt: new Date().toISOString() } }),
+      '/api/verify-investor': (_url, req) => {
+        if (failNext) { failNext = false; return { status: 409, json: { error: 'Le profil a changé' } }; }
+        const { verified } = JSON.parse(req.postData());
+        Object.assign(inv, { verification_status: verified ? 'verified' : 'pending', verified_at: verified ? new Date().toISOString() : null });
+        return { json: inv };
+      },
+    };
+    const { page, context, apiCalls } = await openApp(browser, { api });
+    await page.click('#nav-admin');
+    const row = page.locator(`[data-investor-id="${I2}"]`);
+    await row.locator('text=En attente').waitFor();
+    assert.match(await page.textContent('#admin-investors'), /1 en attente[\s\S]*Bruno <VC>/);
+
+    // Cancelling the confirmation sends nothing
+    await page.evaluate(() => { window.confirm = q => { window.__Q = q; return false; }; });
+    await row.locator('button').click();
+    assert.match(await page.evaluate(() => window.__Q), /pièce d'identité[\s\S]*capacité financière/);
+    assert.equal(apiCalls.filter(c => c.path === '/api/verify-investor').length, 0);
+
+    await page.evaluate(() => { window.confirm = () => true; });
+    failNext = true;
+    await row.locator('button').click();
+    await page.waitForSelector('.toast >> text=Le profil a changé');
+    await row.locator('text=En attente').waitFor();
+
+    await row.locator('button:enabled').click();
+    await row.locator('text=Vérifié le').waitFor();
+    const sent = apiCalls.filter(c => c.path === '/api/verify-investor').at(-1);
+    assert.equal(sent.auth, 'Bearer test-access-token');
+    assert.deepEqual(JSON.parse(sent.body), { profileId: I2, verified: true, reviewed: { name: 'Bruno <VC>', investor_type: 'Fonds VC', ticket_min: '250k €', ticket_max: '1M€+' } });
+
+    if (process.env.IM_SCREENSHOT) await page.screenshot({ path: process.env.IM_SCREENSHOT });
+    await row.locator('button', { hasText: 'Retirer' }).click();
+    await row.locator('text=En attente').waitFor();
     await context.close();
   });
 

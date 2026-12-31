@@ -322,6 +322,9 @@ select.fi option{background:var(--navy-mid)}
 .admin-refresh-btn{padding:8px 16px;background:var(--gold-dim);border:1px solid rgba(201,168,76,0.3);border-radius:8px;color:var(--gold);font-family:'DM Sans',sans-serif;font-size:12px;font-weight:600;cursor:pointer;transition:all .2s;display:flex;align-items:center;gap:6px;}
 .admin-refresh-btn:hover{background:var(--gold);color:var(--navy)}
 .admin-refresh-btn:disabled{opacity:.5;cursor:not-allowed}
+.admin-act{padding:6px 12px;border-radius:8px;font-family:'DM Sans',sans-serif;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;background:rgba(46,204,138,0.12);border:1px solid rgba(46,204,138,0.35);color:#2ECC8A;}
+.admin-act.revoke{background:rgba(224,92,106,0.1);border-color:rgba(224,92,106,0.3);color:#F09090;}
+.admin-act:disabled{opacity:.5;cursor:not-allowed}
 .admin-type-e{color:var(--gold);font-size:11px;font-weight:600;}
 .admin-type-i{color:#6BB3F0;font-size:11px;font-weight:600;}
 
@@ -713,6 +716,7 @@ select.fi option{background:var(--navy-mid)}
             <div style="flex:1">
               <div class="profile-hero-name" id="ph-name">—</div>
               <div class="profile-hero-role" id="ph-role">—</div>
+              <div id="ph-verification" style="margin-top:8px;display:none"></div>
               <div class="profile-hero-tags" id="ph-tags"></div>
             </div>
             <button onclick="openProfileEdit()" style="flex-shrink:0;padding:9px 18px;border-radius:10px;background:var(--gold-dim);border:1px solid rgba(201,168,76,0.3);color:var(--gold);font-family:'DM Sans',sans-serif;font-size:13px;font-weight:600;cursor:pointer;transition:all .2s;white-space:nowrap;" onmouseover="this.style.background='var(--gold)';this.style.color='var(--navy)'" onmouseout="this.style.background='var(--gold-dim)';this.style.color='var(--gold)'">✏️ Modifier</button>
@@ -947,6 +951,15 @@ function decodeLegacyEntities(str) {
 function normalizeProfile(p) {
   if (!p) return p;
   return { ...p, name: decodeLegacyEntities(p.name) || 'Sans nom' };
+}
+// Badge « vérifié » : uniquement après validation par l'admin. Le statut vient
+// de la base, où l'investisseur ne peut pas le modifier (im_profiles_guard).
+function isVerifiedInvestor(p) {
+  return p?.user_type === 'investisseur' && p.verification_status === 'verified';
+}
+function typeLabel(p) {
+  if (p.user_type !== 'investisseur') return 'Entrepreneur';
+  return isVerifiedInvestor(p) ? 'Investisseur vérifié ✓' : 'Investisseur';
 }
 function firstName(name) {
   return String(name || '').trim().split(/\s+/)[0] || '';
@@ -1724,7 +1737,7 @@ function makeCard(p, cls) {
     <div class="swipe-overlay overlay-pass">✕ PASS</div>
     <div class="swipe-overlay overlay-super" style="font-size:36px;">★ SUPER</div>
     <div class="card-header">
-      <div class="card-type-badge ${isInv?'badge-investisseur':'badge-entrepreneur'}">${isInv?'Investisseur vérifié ✓':'Entrepreneur'}</div>
+      <div class="card-type-badge ${isInv?'badge-investisseur':'badge-entrepreneur'}">${typeLabel(p)}</div>
       <div class="card-avatar">${escapeHtml(p.emoji || (isInv?'💼':'🚀'))}</div>
       <div class="card-name">${escapeHtml(p.name)}</div>
       <div class="card-role">${escapeHtml(role)}</div>
@@ -2174,7 +2187,7 @@ async function openMatchChat(matchId, profileId) {
     <div class="chat-header">
       <div class="convo-avatar">${escapeHtml(p.emoji||'💼')}</div>
       <div><div class="cname">${escapeHtml(p.name)}</div><div class="crole">${escapeHtml(role)}</div></div>
-      <div class="chat-verified">✓ Vérifié</div>
+      ${isVerifiedInvestor(p) ? '<div class="chat-verified">✓ Vérifié</div>' : ''}
       <div class="chat-compat">${score}% match</div>
     </div>`;
 
@@ -2786,6 +2799,11 @@ function buildProfilePage() {
   document.getElementById('ph-avatar').textContent = p.emoji || (isE?'🚀':'💼');
   document.getElementById('ph-name').textContent = p.name;
   document.getElementById('ph-role').textContent = [isE ? 'Entrepreneur' : (p.investor_type || 'Investisseur'), p.location].filter(Boolean).join(' · ');
+  const verif = document.getElementById('ph-verification');
+  verif.style.display = isE ? 'none' : '';
+  verif.innerHTML = isVerifiedInvestor(p)
+    ? '<span class="badge-signed">✓ Investisseur vérifié</span>'
+    : '<span class="badge-pending">⏳ Vérification en attente</span>';
   document.getElementById('ph-tags').innerHTML = (p.tags||[]).map(t=>`<span class="card-tag">${escapeHtml(t)}</span>`).join('');
   document.getElementById('ph-grid').innerHTML = isE ? `
     <div class="profile-info-block"><h4>💰 Montant recherché</h4><p>${escapeHtml(p.amount||'—')}</p></div>
@@ -2924,7 +2942,7 @@ function showProfileDetail(profile) {
   inner.innerHTML = `
     <div class="detail-dhead">
       <button class="detail-close-btn" onclick="closeProfileDetail()">✕</button>
-      <div class="card-type-badge ${isInv?'badge-investisseur':'badge-entrepreneur'}" style="position:static;display:inline-block;margin-bottom:12px;">${isInv?'Investisseur vérifié ✓':'Entrepreneur'}</div>
+      <div class="card-type-badge ${isInv?'badge-investisseur':'badge-entrepreneur'}" style="position:static;display:inline-block;margin-bottom:12px;">${typeLabel(profile)}</div>
       <div style="display:flex;align-items:flex-start;gap:16px">
         <div class="card-avatar" style="flex-shrink:0">${escapeHtml(profile.emoji||(isInv?'💼':'🚀'))}</div>
         <div>
@@ -3013,6 +3031,7 @@ function openProfileEdit() {
     <label class="fl">Pitch</label>
     <textarea class="fi" id="ep-pitch" style="resize:vertical;min-height:72px">${escapeHtml(p.pitch||'')}</textarea>
   ` : `
+    ${isVerifiedInvestor(p) ? `<p id="ep-verif-note" style="font-size:12px;color:var(--gold);line-height:1.5;margin:0 0 14px;">✓ Profil vérifié. Changer le nom, le type ou le ticket retire le badge jusqu'à une nouvelle validation.</p>` : ''}
     <label class="fl">Nom complet</label>
     <input class="fi" id="ep-name" value="${escapeHtml(p.name||'')}"/>
     <label class="fl">Type d'investisseur</label>
@@ -3105,7 +3124,9 @@ async function saveProfileEdit() {
   allDiscoverProfiles = allDiscoverProfiles.map(x => ({ ...x, compatScore: computeCompatScore(currentProfile, x) }));
   myMatches = myMatches.map(m => ({ ...m, compatScore: computeCompatScore(currentProfile, m.profile) }));
   buildMatchesGrid();
-  showToast('✅ Profil mis à jour avec succès !', 'success');
+  if (isVerifiedInvestor(p) && !isVerifiedInvestor(currentProfile)) {
+    showToast('Profil mis à jour. Le badge vérifié reviendra après une nouvelle validation.', 'info');
+  } else showToast('✅ Profil mis à jour avec succès !', 'success');
 }
 
 // ═══════════════════════════════════════
@@ -3205,8 +3226,40 @@ async function loadAdminDashboard(forceRefresh = false) {
   }
 }
 
+// Critères contrôlés par l'admin avant de valider (voir docs/VERIFICATION.md).
+const VERIFICATION_CRITERIA = [
+  "l'identité de la personne (pièce d'identité)",
+  'sa capacité financière, cohérente avec le ticket annoncé (justificatif)',
+];
+
+async function setInvestorVerified(profileId, verified, btn) {
+  const investor = adminCache?.investors.find(p => p.id === profileId);
+  if (!investor) return;
+  const question = verified
+    ? `Valider ${investor.name} ?\n\nVous confirmez avoir contrôlé :\n${VERIFICATION_CRITERIA.map(c => '• ' + c).join('\n')}`
+    : `Retirer le badge vérifié de ${investor.name} ?`;
+  if (!window.confirm(question)) return;
+
+  btn.disabled = true;
+  try {
+    // Le serveur refuse si le profil a changé depuis l'affichage du tableau
+    const { name, investor_type, ticket_min, ticket_max } = investor;
+    const res = await fetch('/api/verify-investor', {
+      method: 'POST',
+      headers: await authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ profileId, verified, reviewed: { name, investor_type, ticket_min, ticket_max } }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'Erreur serveur');
+    showToast(verified ? '✅ Investisseur vérifié.' : 'Badge retiré.', 'success');
+  } catch (e) {
+    showToast('Erreur : ' + e.message, 'error');
+  }
+  await loadAdminDashboard(true);
+}
+
 function renderAdminDashboard(data) {
-  const { stats, profiles, matches, agreements, generatedAt } = data;
+  const { stats, profiles, investors, matches, agreements, generatedAt } = data;
   const container = document.getElementById('admin-content');
   const refreshedAt = generatedAt
     ? new Date(generatedAt).toLocaleString('fr-FR', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' })
@@ -3253,6 +3306,39 @@ function renderAdminDashboard(data) {
       <div class="sc-val">${fmtCurrency(stats.totalCommission)}</div>
       <div class="sc-label">💰 Commissions estimées</div>
       <div class="sc-sub">Accords avec montant déclaré</div>
+    </div>
+  </div>`;
+
+  // ── Vérification des investisseurs ────────────────────────────────
+  const pendingCount = investors.length - stats.verifiedInvestors;
+  const investorRows = investors.length ? investors.map(p => {
+    const ok = p.verification_status === 'verified';
+    return `
+    <tr data-investor-id="${escapeHtml(p.id)}">
+      <td>${escapeHtml(p.emoji || '💼')}</td>
+      <td title="${escapeHtml(p.bio || '')}">${escapeHtml(p.name)}</td>
+      <td class="td-muted">${escapeHtml(p.email)}</td>
+      <td class="td-muted">${escapeHtml(p.investor_type || '—')}</td>
+      <td class="td-muted">${escapeHtml(p.ticket_min || '?')} – ${escapeHtml(p.ticket_max || '?')}</td>
+      <td>${ok ? `<span class="badge-signed">✓ Vérifié le ${fmtDate(p.verified_at)}</span>` : '<span class="badge-pending">⏳ En attente</span>'}</td>
+      <td><button class="admin-act${ok ? ' revoke' : ''}" onclick="setInvestorVerified('${escapeHtml(p.id)}', ${!ok}, this)">${ok ? 'Retirer' : 'Valider'}</button></td>
+    </tr>`;
+  }).join('')
+    : `<tr><td colspan="7" class="admin-empty">Aucun investisseur</td></tr>`;
+
+  const investorsHTML = `
+  <div class="admin-section" id="admin-investors">
+    <div class="admin-section-head">
+      <span class="admin-section-title">🛡️ Vérification des investisseurs</span>
+      <span class="admin-section-count">${pendingCount} en attente</span>
+    </div>
+    <div style="overflow-x:auto;">
+      <table class="admin-table">
+        <thead><tr>
+          <th></th><th>Nom</th><th>Email</th><th>Type</th><th>Ticket</th><th>Statut</th><th>Action</th>
+        </tr></thead>
+        <tbody>${investorRows}</tbody>
+      </table>
     </div>
   </div>`;
 
@@ -3348,7 +3434,7 @@ function renderAdminDashboard(data) {
     </div>
   </div>`;
 
-  container.innerHTML = statsHTML + usersHTML + matchesHTML + agreementsHTML;
+  container.innerHTML = statsHTML + investorsHTML + usersHTML + matchesHTML + agreementsHTML;
 }
 
 // ── START ──
