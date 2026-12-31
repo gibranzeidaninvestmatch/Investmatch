@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const nda = require('../../api/_nda');
+const amounts = require('../../amounts');
 
 test('parseAmountEUR reads the formats people actually type', () => {
   const cases = {
@@ -16,6 +17,37 @@ test('parseAmountEUR reads the formats people actually type', () => {
   for (const bad of ['', 'abc', '0', null, undefined, {}, -5, NaN]) {
     assert.equal(nda.parseAmountEUR(bad), null, String(bad));
   }
+});
+
+test('a unit must be a whole word ("maximum" is not "millions")', () => {
+  assert.equal(nda.parseAmountEUR('150 000 maximum'), 150000);
+  assert.equal(nda.parseAmountEUR('100 000 mensuel'), 100000);
+  assert.equal(nda.parseAmountEUR('1,500 M€'), 1500000);
+});
+
+test('declared amounts: the whole text must be one amount in euros', () => {
+  const ok = {
+    '150 000 €': 150000, '€150k': 150000, '1,5 M€': 1500000, "1.5 million d'euros": 1500000, '1\u202f500\u202f000 euros': 1500000,
+    '1.500.000': 1500000, '1 000 000,75 €': 1000000.75, '250K EUR': 250000, '2 Md€': 2e9, "1'500'000": 1500000, '1': 1,
+  };
+  for (const [input, expected] of Object.entries(ok)) {
+    assert.equal(amounts.parseDeclaredAmount(input), expected, input);
+    // The contract reads the text with the tolerant parser: both must agree
+    assert.equal(amounts.parseAmountEUR(input), expected, input);
+  }
+  for (const bad of ['10 % pour 200 000 €', '150k – 200k €', 'entre 150k et 200k', '150 000 maximum', '200 000 $', '-5000',
+    '3 ans', '1 2 3', '0', '0,5', '11 Md€', 'beaucoup', '', null, 150000]) {
+    assert.equal(amounts.parseDeclaredAmount(bad), null, String(bad));
+  }
+});
+
+test('commission quote stored with a declared amount', () => {
+  assert.deepEqual(amounts.quoteDeclaredAmount('1,5 M€'), { amount_eur: 1500000, commission_rate: 0.02, commission_eur: 30000 });
+  assert.equal(amounts.quoteDeclaredAmount('n/a'), null);
+  // The amount agreed at signature wins over a later re-reading of the text
+  assert.equal(amounts.termsQuote({ amount: '1 €', amount_eur: 200000, commission_rate: 0.03, commission_eur: 6000 }).commission_eur, 6000);
+  assert.equal(amounts.termsQuote({ amount: '500k' }).commission_eur, 15000, 'older agreements only have the text');
+  assert.equal(amounts.termsQuote({ proposal: { amount: '500k' } }), null);
 });
 
 test('commission scale: 3% ≤ 500k, 2% ≤ 2M, 1% above', () => {

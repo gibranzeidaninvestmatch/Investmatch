@@ -7,6 +7,7 @@
  */
 const crypto = require('crypto');
 const PDFDocument = require('pdfkit');
+const { parseAmountEUR, commissionRate, computeCommission, formatEUR } = require('../amounts');
 
 const CONTRACT_TIMEZONE = 'Europe/Paris';
 
@@ -28,61 +29,6 @@ function decodeEntities(value) {
     .replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"')
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/&amp;/g, '&');
-}
-
-/**
- * Parses an amount written by a person into euros.
- * Accepts "250000", "250 000 €", "250k", "1,5M€", "1.5 million", "2 Md€",
- * "1.500.000", "1,500,000.50". Returns null when no amount can be read.
- */
-function parseAmountEUR(input) {
-  if (typeof input === 'number') return Number.isFinite(input) && input > 0 ? input : null;
-  if (typeof input !== 'string') return null;
-  const s = input.toLowerCase().replace(/[\u00a0\u202f]/g, ' ').trim();
-  const m = s.match(/(\d[\d .,']*)\s*(milliards?|mds?|md|millions?|mio|m|milliers?|mille|k)?/);
-  if (!m) return null;
-
-  let num = m[1].replace(/[\s']/g, '').replace(/[.,]+$/, '');
-  const lastDot = num.lastIndexOf('.');
-  const lastComma = num.lastIndexOf(',');
-  if (lastDot !== -1 && lastComma !== -1) {
-    // Both separators: the last one is the decimal separator.
-    const dec = lastDot > lastComma ? '.' : ',';
-    const thou = dec === '.' ? ',' : '.';
-    num = num.split(thou).join('').replace(dec, '.');
-  } else if (lastDot !== -1 || lastComma !== -1) {
-    const sep = lastDot !== -1 ? '.' : ',';
-    const parts = num.split(sep);
-    const groupedThousands = parts.length > 1 && parts.slice(1).every(p => p.length === 3) && parts[0].length <= 3;
-    num = groupedThousands ? parts.join('') : parts.join('.');
-    // "1.2.3" style garbage keeps only the first decimal point
-    const firstDot = num.indexOf('.');
-    if (firstDot !== -1) num = num.slice(0, firstDot + 1) + num.slice(firstDot + 1).replace(/\./g, '');
-  }
-
-  let value = parseFloat(num);
-  if (!Number.isFinite(value) || value <= 0) return null;
-  const unit = m[2] || '';
-  if (/^(milliards?|mds?|md)$/.test(unit)) value *= 1e9;
-  else if (/^(millions?|mio|m)$/.test(unit)) value *= 1e6;
-  else if (/^(milliers?|mille|k)$/.test(unit)) value *= 1e3;
-  return Math.round(value * 100) / 100;
-}
-
-/** Commission rate from the contract scale (applies to the whole amount). */
-function commissionRate(amount) {
-  return amount <= 500000 ? 0.03 : amount <= 2000000 ? 0.02 : 0.01;
-}
-
-/** Commission in euros, or null when the amount can't be read. */
-function computeCommission(amountInput) {
-  const amount = parseAmountEUR(amountInput);
-  if (amount === null) return null;
-  return Math.round(amount * commissionRate(amount) * 100) / 100;
-}
-
-function formatEUR(n) {
-  return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
 }
 
 /** Commission as printed in the contract. */
