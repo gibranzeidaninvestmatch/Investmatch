@@ -1,0 +1,4 @@
+tests/
+docs/
+supabase-rls.sql
+node_modules/

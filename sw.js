@@ -1,8 +1,6 @@
-const CACHE = 'investmatch-v2';
-const PRECACHE = [
-  '/app',
-  '/manifest.json'
-];
+// Service worker InvestMatch — réseau d'abord, cache en secours (hors ligne).
+const CACHE = 'investmatch-v3';
+const PRECACHE = ['/app', '/app.html', '/manifest.json', '/icon.svg'];
 
 self.addEventListener('install', e => {
   e.waitUntil(
@@ -19,18 +17,30 @@ self.addEventListener('activate', e => {
 });
 
 self.addEventListener('fetch', e => {
-  // API Stripe et Supabase : toujours réseau, jamais cache
-  if (e.request.url.includes('/api/') || e.request.url.includes('supabase.co')) {
+  const req = e.request;
+  // Seules les requêtes GET peuvent être mises en cache (avant : les POST
+  // passaient aussi par cache.put, qui échouait).
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  // API, Supabase et Stripe : toujours réseau, jamais de cache (données privées)
+  if (url.pathname.startsWith('/api/') || url.hostname.endsWith('supabase.co') || url.hostname.endsWith('stripe.com')) {
     return;
   }
 
   e.respondWith(
-    fetch(e.request)
+    fetch(req)
       .then(res => {
-        const clone = res.clone();
-        caches.open(CACHE).then(c => c.put(e.request, clone));
+        // On ne met en cache que les vraies réponses réussies (pas les 404/500
+        // ni les réponses opaques), sinon une erreur passagère restait servie hors ligne.
+        if (res.ok && (res.type === 'basic' || res.type === 'cors')) {
+          const clone = res.clone();
+          caches.open(CACHE).then(c => c.put(req, clone)).catch(() => {});
+        }
         return res;
       })
-      .catch(() => caches.match(e.request))
+      .catch(async () =>
+        (await caches.match(req))
+        || (req.mode === 'navigate' && await caches.match('/app.html'))
+        || Response.error())
   );
 });

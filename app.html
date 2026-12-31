@@ -807,26 +807,26 @@ select.fi option{background:var(--navy-mid)}
 <div id="seal-modal" style="display:none;position:fixed;inset:0;z-index:700;background:rgba(11,22,40,0.95);backdrop-filter:blur(10px);align-items:center;justify-content:center;padding:24px;">
   <div style="background:var(--navy-card);border:1px solid rgba(201,168,76,0.25);border-radius:20px;padding:36px;max-width:480px;width:100%;">
     <h2 style="font-family:'Playfair Display',serif;color:var(--white);margin-bottom:6px;">✦ Sceller l'accord</h2>
-    <p style="color:var(--gray);font-size:13px;margin-bottom:24px;">Un NCNDA sera généré et envoyé par email aux deux parties.</p>
+    <p style="color:var(--gray);font-size:13px;margin-bottom:24px;">Proposez les termes de l'investissement. Dès que l'autre partie les accepte, le NCNDA complet est signé et envoyé par email (PDF) aux deux parties.</p>
 
     <div style="display:flex;flex-direction:column;gap:14px;">
       <div>
         <label style="font-size:11px;font-weight:600;color:var(--gold);letter-spacing:1px;text-transform:uppercase;display:block;margin-bottom:6px;">Montant de l'investissement</label>
-        <input id="seal-amount" class="fi" type="text" placeholder="ex: 150 000 €" style="width:100%;"/>
+        <input id="seal-amount" class="fi" type="text" maxlength="100" placeholder="ex: 150 000 € ou 1,5 M€" style="width:100%;"/>
       </div>
       <div>
         <label style="font-size:11px;font-weight:600;color:var(--gold);letter-spacing:1px;text-transform:uppercase;display:block;margin-bottom:6px;">Conditions particulières (optionnel)</label>
-        <textarea id="seal-conditions" placeholder="ex: Prise de participation de 10%, remboursement sous 3 ans…" style="width:100%;background:rgba(11,22,40,0.8);border:1px solid rgba(255,255,255,0.1);border-radius:8px;color:var(--white);font-family:'DM Sans',sans-serif;font-size:14px;padding:12px 16px;resize:vertical;min-height:80px;outline:none;"></textarea>
+        <textarea id="seal-conditions" maxlength="2000" placeholder="ex: Prise de participation de 10%, remboursement sous 3 ans…" style="width:100%;background:rgba(11,22,40,0.8);border:1px solid rgba(255,255,255,0.1);border-radius:8px;color:var(--white);font-family:'DM Sans',sans-serif;font-size:14px;padding:12px 16px;resize:vertical;min-height:80px;outline:none;"></textarea>
       </div>
       <div style="background:rgba(201,168,76,0.06);border:1px solid rgba(201,168,76,0.2);border-radius:8px;padding:14px;">
         <p style="font-size:12px;color:var(--gray);margin:0;line-height:1.6;">
-          ⚠️ En cliquant sur "Sceller", les deux parties acceptent les clauses de <strong style="color:var(--white)">confidentialité</strong>, de <strong style="color:var(--white)">non-contournement</strong> et reconnaissent la <strong style="color:var(--white)">commission InvestMatch (1–3%)</strong> sur tout montant investi dans les 5 ans.
+          ⚠️ En proposant puis en acceptant ce NCNDA, les deux parties acceptent les clauses de <strong style="color:var(--white)">confidentialité</strong>, de <strong style="color:var(--white)">non-contournement</strong> et reconnaissent la <strong style="color:var(--white)">commission InvestMatch (1–3%)</strong> sur tout montant investi dans les 5 ans.
         </p>
       </div>
     </div>
 
     <button id="seal-btn" onclick="submitSealAgreement()" style="width:100%;margin-top:20px;padding:14px;background:var(--gold);color:var(--navy);border:none;border-radius:8px;font-family:'DM Sans',sans-serif;font-size:15px;font-weight:700;cursor:pointer;">
-      ✦ Sceller et envoyer le NCNDA
+      ✦ Proposer le NCNDA
     </button>
     <button onclick="closeSealModal()" style="background:transparent;border:none;color:var(--gray);font-size:13px;cursor:pointer;font-family:'DM Sans',sans-serif;margin-top:10px;width:100%;">Annuler</button>
   </div>
@@ -894,7 +894,13 @@ let isSending = false;
 let lastMessageTime = 0;
 let stats = { seen: 0, likes: 0 };
 let swipesLeft = FREE_SWIPES_PER_DAY;
-let isPremium = false; // À connecter avec Stripe
+let isPremium = false; // synchronisé avec profiles.is_premium (webhook Stripe)
+let isSwiping = false; // verrou anti double-clic
+let dragAbort = null; // AbortController des listeners de drag de la carte courante
+let realtimeChannels = []; // canaux temps réel globaux (nettoyés à chaque relance)
+const shownMatchPopups = new Set(); // évite d'afficher deux fois la popup d'un même match
+let popupMatchId = null; // match affiché dans la popup "C'est un match"
+const agreementStates = {}; // match_id → empreinte de l'état de l'accord (temps réel)
 let allDiscoverProfiles = []; // cache before filters
 let discoverFilters = { sector: '', stage: '', ticket: '' };
 let detailCardProfile = null; // profile shown in detail modal
@@ -923,11 +929,35 @@ function showToast(msg, type = 'info', duration = 3500) {
 // SECURITY — XSS PROTECTION
 // ═══════════════════════════════════════
 function escapeHtml(str) {
-  if (!str) return '';
+  if (str === null || str === undefined) return '';
   return String(str)
     .replace(/&/g,'&amp;').replace(/</g,'&lt;')
     .replace(/>/g,'&gt;').replace(/"/g,'&quot;')
     .replace(/'/g,'&#x27;');
+}
+
+// Les anciennes versions enregistraient les noms déjà échappés ("O&#x27;Brien"),
+// ce qui donnait un double échappement à l'affichage, dans les PDF et les emails.
+// On stocke désormais le texte brut et on échappe uniquement à l'affichage.
+function decodeLegacyEntities(str) {
+  if (typeof str !== 'string') return str;
+  return str.replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+}
+function normalizeProfile(p) {
+  if (!p) return p;
+  return { ...p, name: decodeLegacyEntities(p.name) || 'Sans nom' };
+}
+function firstName(name) {
+  return String(name || '').trim().split(/\s+/)[0] || '';
+}
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Jeton de session pour appeler les fonctions /api (vérifié côté serveur)
+async function authHeaders(extra = {}) {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session?.access_token) throw new Error('Session expirée. Reconnectez-vous.');
+  return { ...extra, 'Authorization': 'Bearer ' + session.access_token };
 }
 
 // ═══════════════════════════════════════
@@ -936,10 +966,14 @@ function escapeHtml(str) {
 async function loadSwipeCount() {
   if (isPremium) { swipesLeft = Infinity; updateSwipeUI(); return; }
   const todayStart = new Date(); todayStart.setHours(0,0,0,0);
-  const { count } = await sb.from('swipes')
+  // Seuls les likes / super likes consomment le quota (les "pass" sont gratuits),
+  // exactement comme la règle appliquée par la base (supabase-rls.sql).
+  const { count, error } = await sb.from('swipes')
     .select('*', { count: 'exact', head: true })
     .eq('swiper_id', currentProfile.id)
+    .in('action', ['like', 'super'])
     .gte('created_at', todayStart.toISOString());
+  if (error) { console.warn('loadSwipeCount:', error.message); return; }
   swipesLeft = Math.max(0, FREE_SWIPES_PER_DAY - (count || 0));
   updateSwipeUI();
 }
@@ -947,7 +981,7 @@ async function loadSwipeCount() {
 function consumeSwipe() {
   if (isPremium) return true;
   if (swipesLeft <= 0) {
-    showToast('Plus de swipes aujourd\'hui ! Passez Premium pour des swipes illimités.', 'error', 4000);
+    showToast('Plus de likes aujourd\'hui ! Passez Premium pour des likes illimités.', 'error', 4000);
     showPremiumModal();
     return false;
   }
@@ -971,73 +1005,95 @@ function updateSwipeUI() {
 // ═══════════════════════════════════════
 // MATCHING ALGORITHM
 // ═══════════════════════════════════════
+// Score de compatibilité sur 100, DÉTERMINISTE : le même couple de profils a
+// toujours le même score (avant : bruit aléatoire ±5 et plancher artificiel
+// à 45 %, donc des scores qui changeaient à chaque chargement).
+//   Secteur 30 · Ticket 30 · Localisation 20 · Stade 20
 function computeCompatScore(myProfile, theirProfile) {
-  let score = 0;
-  const MAX = 100;
+  if (!myProfile || !theirProfile) return 0;
+  const score = computeSectorCompat(myProfile, theirProfile)
+    + computeTicketCompat(myProfile, theirProfile)
+    + computeLocationCompat(myProfile, theirProfile)
+    + computeStageCompat(myProfile, theirProfile);
+  return Math.max(0, Math.min(100, Math.round(score)));
+}
 
-  // Secteur (30 pts)
-  const mySectors = (myProfile.tags || []).map(t => t.toLowerCase());
-  const theirSectors = (theirProfile.tags || []).map(t => t.toLowerCase());
-  const sectorMatch = mySectors.some(s => theirSectors.includes(s));
-  if (sectorMatch) score += 30;
+function profileSectors(p) {
+  return [...(p.tags || []), p.sector]
+    .filter(s => s && s !== 'Non précisé' && s !== 'Autre')
+    .map(s => String(s).toLowerCase());
+}
 
-  // Ticket/montant compatibilité (30 pts)
-  const ticketScore = computeTicketCompat(myProfile, theirProfile);
-  score += ticketScore;
+function computeSectorCompat(a, b) {
+  const sa = profileSectors(a), sb2 = profileSectors(b);
+  if (!sa.length || !sb2.length) return 15; // pas de préférence exprimée
+  return sa.some(s => sb2.includes(s)) ? 30 : 0;
+}
 
-  // Localisation (20 pts)
-  const myLoc = (myProfile.location || '').toLowerCase();
-  const theirLoc = (theirProfile.location || '').toLowerCase();
-  if (myLoc && theirLoc) {
-    const myCountry = myLoc.split(',').pop().trim();
-    const theirCountry = theirLoc.split(',').pop().trim();
-    if (myLoc === theirLoc) score += 20;
-    else if (myCountry === theirCountry) score += 12;
-    else score += 5;
-  } else { score += 10; }
+function computeLocationCompat(a, b) {
+  const la = (a.location || '').toLowerCase().trim();
+  const lb = (b.location || '').toLowerCase().trim();
+  if (!la || !lb) return 10;
+  if (la === lb) return 20;
+  const ca = la.split(',').pop().trim(), cb = lb.split(',').pop().trim();
+  return ca === cb ? 12 : 5;
+}
 
-  // Stade (20 pts — pour les entrepreneurs)
-  if (myProfile.user_type === 'entrepreneur' && myProfile.stage) {
-    score += 20; // Base score — à affiner avec critères investisseur
-  } else if (theirProfile.user_type === 'entrepreneur' && theirProfile.stage) {
-    score += 20;
-  }
+// Stades habituellement financés par type d'investisseur
+const STAGES = ['Idée', 'Pré-amorçage', 'Amorçage', 'Seed', 'Série A'];
+const INVESTOR_STAGES = {
+  'Business Angel': ['Idée', 'Pré-amorçage', 'Amorçage', 'Seed'],
+  'Investisseur particulier': ['Idée', 'Pré-amorçage', 'Amorçage'],
+  'Family Office': ['Amorçage', 'Seed', 'Série A'],
+  'Fonds VC': ['Seed', 'Série A'],
+};
+function computeStageCompat(a, b) {
+  const e = a.user_type === 'entrepreneur' ? a : b.user_type === 'entrepreneur' ? b : null;
+  const i = a.user_type === 'investisseur' ? a : b.user_type === 'investisseur' ? b : null;
+  if (!e || !i) return 10;
+  const accepted = INVESTOR_STAGES[i.investor_type];
+  const idx = STAGES.indexOf(e.stage);
+  if (!accepted || idx === -1) return 10;
+  if (accepted.includes(e.stage)) return 20;
+  const near = accepted.some(s => Math.abs(STAGES.indexOf(s) - idx) === 1);
+  return near ? 10 : 4;
+}
 
-  // Clamp 0-100 + aléatoire ±5 pour variété
-  return Math.min(MAX, Math.max(45, Math.round(score + (Math.random() * 10 - 5))));
+// "20k – 50k €" → {min:20000,max:50000} · "1M€+" → {min:1e6,max:Infinity} · "10k €" → {min:10000,max:10000}
+function parseAmountRange(str) {
+  if (!str) return null;
+  const s = String(str).toLowerCase().replace(/\s/g, '');
+  const re = /(\d+(?:[.,]\d+)?)(md|m|k)?/g;
+  const tokens = [];
+  let m;
+  while ((m = re.exec(s))) tokens.push({ n: parseFloat(m[1].replace(',', '.')), unit: m[2] || '' });
+  if (!tokens.length) return null;
+  // "20 – 50k" : l'unité du dernier nombre s'applique aux précédents sans unité
+  for (let k = tokens.length - 2; k >= 0; k--) if (!tokens[k].unit) tokens[k].unit = tokens[k + 1].unit;
+  const mult = { md: 1e9, m: 1e6, k: 1e3, '': 1 };
+  const values = tokens.map(t => t.n * mult[t.unit]);
+  const min = Math.min(...values);
+  const max = s.includes('+') ? Infinity : Math.max(...values);
+  return { min, max };
 }
 
 function computeTicketCompat(profileA, profileB) {
-  // Normalization des montants vers des valeurs numériques
-  const parseAmount = (str) => {
-    if (!str) return null;
-    const s = str.toLowerCase().replace(/\s/g,'');
-    if (s.includes('1m€+') || s.includes('1m+')) return 2000;
-    if (s.includes('500k')) return 750;
-    if (s.includes('250k')) return 375;
-    if (s.includes('150k')) return 200;
-    if (s.includes('100k')) return 125;
-    if (s.includes('50k')) return 75;
-    if (s.includes('25k')) return 37;
-    if (s.includes('20k')) return 35;
-    if (s.includes('10k')) return 15;
-    return 50;
-  };
-
-  const entrepreneur = profileA.user_type === 'entrepreneur' ? profileA : profileB;
-  const investisseur = profileA.user_type === 'investisseur' ? profileA : profileB;
-
+  const entrepreneur = profileA.user_type === 'entrepreneur' ? profileA : profileB.user_type === 'entrepreneur' ? profileB : null;
+  const investisseur = profileA.user_type === 'investisseur' ? profileA : profileB.user_type === 'investisseur' ? profileB : null;
   if (!entrepreneur || !investisseur) return 15;
 
-  const needed = parseAmount(entrepreneur.amount);
-  const invMin = parseAmount(investisseur.ticket_min);
-  const invMax = parseAmount(investisseur.ticket_max);
+  const needed = parseAmountRange(entrepreneur.amount);
+  const tMin = parseAmountRange(investisseur.ticket_min);
+  const tMax = parseAmountRange(investisseur.ticket_max);
+  if (!needed || !tMin || !tMax) return 15;
+  const invMin = tMin.min;
+  const invMax = Math.max(tMax.max, invMin);
 
-  if (!needed || !invMin || !invMax) return 15;
-
-  if (needed >= invMin && needed <= invMax) return 30;
-  if (needed >= invMin * 0.5 && needed <= invMax * 1.5) return 18;
-  return 8;
+  // Les fourchettes se chevauchent → compatible
+  if (needed.min <= invMax && needed.max >= invMin) return 30;
+  // Proche (à ±50 % près)
+  if (needed.min <= invMax * 1.5 && needed.max >= invMin * 0.5) return 18;
+  return 6;
 }
 
 function getCompatColor(score) {
@@ -1333,6 +1389,15 @@ async function handleLogout() {
 }
 
 function resetAppState() {
+  teardownRealtime();
+  if (dragAbort) { dragAbort.abort(); dragAbort = null; }
+  shownMatchPopups.clear();
+  Object.keys(agreementStates).forEach(k => delete agreementStates[k]);
+  allDiscoverProfiles = [];
+  isAdmin = false;
+  adminCache = null;
+  const navAdmin = document.getElementById('nav-admin');
+  if (navAdmin) navAdmin.style.display = 'none';
   currentUser = null;
   currentProfile = null;
   myMatches = [];
@@ -1340,7 +1405,6 @@ function resetAppState() {
   discoverIdx = 0;
   swipesLeft = FREE_SWIPES_PER_DAY;
   isPremium = false;
-  realtimeChannel = null;
   activeMatchId = null;
   sealMatchId = null;
   sealOtherProfileId = null;
@@ -1401,13 +1465,15 @@ async function loadProfile(retryCount = 0, generation = _loadGen) {
     return;
   }
 
-  currentProfile = data;
+  currentProfile = normalizeProfile(data);
   hideLoader(); hideAuth(); hideSetup();
   await launchApp();
 }
 
 async function handleProfileSetup() {
-  const isE = currentUser.user_metadata?.user_type === 'entrepreneur';
+  // Même valeur par défaut que showSetup() (sinon un compte sans user_type
+  // voyait le formulaire entrepreneur mais était enregistré investisseur).
+  const isE = (currentUser.user_metadata?.user_type || 'entrepreneur') === 'entrepreneur';
   const btn = document.getElementById('setup-final-btn');
   btn.disabled = true; btn.textContent = 'Enregistrement…';
 
@@ -1415,22 +1481,22 @@ async function handleProfileSetup() {
 
   const profileData = isE ? {
     id: currentUser.id, user_type: 'entrepreneur',
-    name: escapeHtml(document.getElementById('s-name').value || 'Votre nom'),
+    name: (document.getElementById('s-name').value.trim() || 'Votre nom').slice(0, 80),
     sector: document.getElementById('s-sector').value || 'Non précisé',
     amount: document.getElementById('s-amount').value,
     stage: document.getElementById('s-stage').value,
-    location: document.getElementById('s-location').value || 'France',
-    pitch: document.getElementById('s-pitch').value || '',
+    location: (document.getElementById('s-location').value.trim() || 'France').slice(0, 120),
+    pitch: document.getElementById('s-pitch').value.trim().slice(0, 2000),
     emoji: '🚀',
     tags: [...new Set([document.getElementById('s-sector').value, ...selectedSectors].filter(Boolean))],
   } : {
     id: currentUser.id, user_type: 'investisseur',
-    name: escapeHtml(document.getElementById('si-name').value || 'Votre nom'),
+    name: (document.getElementById('si-name').value.trim() || 'Votre nom').slice(0, 80),
     investor_type: document.getElementById('si-type').value,
     ticket_min: document.getElementById('si-min').value,
     ticket_max: document.getElementById('si-max').value,
-    location: document.getElementById('si-location').value || 'France',
-    bio: document.getElementById('si-bio').value || '',
+    location: (document.getElementById('si-location').value.trim() || 'France').slice(0, 120),
+    bio: document.getElementById('si-bio').value.trim().slice(0, 2000),
     emoji: '💼',
     tags: selectedSectors,
   };
@@ -1443,7 +1509,7 @@ async function handleProfileSetup() {
     errEl.textContent = 'Erreur : ' + error.message; errEl.style.display = 'block';
     return;
   }
-  currentProfile = data;
+  currentProfile = normalizeProfile(data);
   hideLoader(); hideAuth(); hideSetup();
   try {
     await launchApp();
@@ -1468,8 +1534,7 @@ async function init() {
       _loadGen++;
       _profileLoading = false;
       try { sb.removeAllChannels(); } catch(_) {}
-      currentUser = null; currentProfile = null;
-      activeMatchId = null;
+      resetAppState(); // aucune donnée du compte précédent ne reste en mémoire
       hideApp(); hideLoader();
       hideEmailVerifyScreen();
       showAuth();
@@ -1525,7 +1590,26 @@ async function init() {
     _profileLoading = false;
   } else {
     hideLoader(); showAuth();
+    applySignupPrefill();
   }
+}
+
+// Arrivée depuis le formulaire de la page d'accueil (index.html) :
+// ouvre "Créer un compte" avec l'email et le profil déjà remplis.
+function applySignupPrefill() {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('register') !== '1') return;
+  window.history.replaceState({}, '', window.location.pathname);
+  let prefill = {};
+  try {
+    prefill = JSON.parse(sessionStorage.getItem('im_signup_prefill') || '{}');
+    sessionStorage.removeItem('im_signup_prefill');
+  } catch (_) {}
+  const tabBtn = document.querySelectorAll('.auth-tab')[1];
+  if (tabBtn) switchAuthTab('register', tabBtn);
+  if (typeof prefill.email === 'string') document.getElementById('reg-email').value = prefill.email.slice(0, 254);
+  if (['entrepreneur', 'investisseur'].includes(prefill.type)) document.getElementById('reg-type').value = prefill.type;
+  document.getElementById('reg-password')?.focus();
 }
 
 // ═══════════════════════════════════════
@@ -1538,37 +1622,54 @@ async function launchApp() {
   document.getElementById('sb-avatar').textContent = currentProfile.emoji || (isE ? '🚀' : '💼');
   document.getElementById('popup-my-av').textContent = currentProfile.emoji || (isE ? '🚀' : '💼');
 
-  // Vérifie le statut Premium depuis Supabase
-  if (currentProfile.is_premium) activatePremiumUI();
+  // Statut Premium depuis Supabase (sans toast à chaque ouverture de l'app)
+  isPremium = false;
+  if (currentProfile.is_premium) activatePremiumUI({ silent: true });
 
   loadSwipeCount();
   showApp();
-  handleStripeReturn(); // Gère le retour depuis Stripe
   showSkeletonCard();
   await Promise.all([loadDiscoverProfiles(), loadMatches()]);
   buildProfilePage();
   setupRealtimeGlobal();
-  if (!currentProfile.is_premium) showToast(`Bienvenue, ${currentProfile.name.split(' ')[0]} !`, 'success');
+  // Retour de Stripe : traité APRÈS le chargement, et sans relancer loadProfile()
+  // (avant : loadProfile → launchApp → handleStripeReturn → loadProfile… en boucle
+  // tant que ?payment=success restait dans l'URL).
+  const stripeHandled = await handleStripeReturn();
+  if (!stripeHandled) {
+    const prenom = firstName(currentProfile.name);
+    showToast(prenom ? `Bienvenue, ${prenom} !` : 'Bienvenue !', 'success');
+  }
   // Onboarding pour les nouveaux utilisateurs
   if (!localStorage.getItem(OB_KEY)) setTimeout(obStart, 800);
-  // Vérifie l'accès admin en arrière-plan
+  // Vérifie l'accès admin en arrière-plan (vérification côté serveur)
   checkAdminAccess();
 }
 
 // ═══════════════════════════════════════
 // DISCOVER & MATCHING ALGO
 // ═══════════════════════════════════════
+// Au-delà de ce nombre de profils déjà swipés, la liste d'exclusion ne tient
+// plus dans l'URL de la requête : on filtre alors côté navigateur.
+const MAX_EXCLUDED_IN_QUERY = 150;
+
 async function loadDiscoverProfiles() {
   const oppositeType = currentProfile.user_type === 'entrepreneur' ? 'investisseur' : 'entrepreneur';
-  const { data: swipedIds } = await sb.from('swipes').select('swiped_id').eq('swiper_id', currentProfile.id);
-  const excluded = (swipedIds || []).map(s => s.swiped_id);
-  excluded.push(currentProfile.id);
+  const { data: swipedRows, error: swErr } = await sb.from('swipes').select('swiped_id').eq('swiper_id', currentProfile.id);
+  if (swErr) console.warn('loadDiscoverProfiles swipes:', swErr.message);
+  const excluded = new Set((swipedRows || []).map(s => s.swiped_id));
+  excluded.add(currentProfile.id);
 
   let query = sb.from('profiles').select('*').eq('user_type', oppositeType);
-  if (excluded.length > 0) query = query.not('id', 'in', `(${excluded.join(',')})`);
-  const { data, error } = await query.limit(30);
+  if (excluded.size <= MAX_EXCLUDED_IN_QUERY) {
+    query = query.not('id', 'in', `(${[...excluded].join(',')})`).limit(30);
+  } else {
+    query = query.order('created_at', { ascending: false }).limit(1000);
+  }
+  const { data, error } = await query;
 
   if (error) {
+    allDiscoverProfiles = [];
     discoverProfiles = [];
     discoverIdx = 0;
     buildCards();
@@ -1577,7 +1678,9 @@ async function loadDiscoverProfiles() {
   }
 
   allDiscoverProfiles = (data || [])
-    .map(p => ({ ...p, compatScore: computeCompatScore(currentProfile, p) }))
+    .filter(p => !excluded.has(p.id))
+    .slice(0, 30)
+    .map(p => { const n = normalizeProfile(p); return { ...n, compatScore: computeCompatScore(currentProfile, n) }; })
     .sort((a, b) => b.compatScore - a.compatScore);
 
   applyFilters();
@@ -1604,10 +1707,11 @@ function buildCards() {
 
 function makeCard(p, cls) {
   const isInv = p.user_type === 'investisseur';
-  const ticket = isInv ? `${p.ticket_min} – ${p.ticket_max}` : p.amount;
-  const role = isInv ? `${p.investor_type} · ${p.location}` : `Entrepreneur · ${p.location}`;
-  const bio = escapeHtml(p.bio || p.pitch || 'Pas de description.');
-  const score = p.compatScore || 70;
+  const ticket = isInv ? `${p.ticket_min || '?'} – ${p.ticket_max || '?'}` : p.amount;
+  const role = [isInv ? (p.investor_type || 'Investisseur') : 'Entrepreneur', p.location].filter(Boolean).join(' · ');
+  const bioRaw = p.bio || p.pitch || 'Pas de description.';
+  const bio = escapeHtml(bioRaw.length > 110 ? bioRaw.substring(0, 110) + '…' : bioRaw);
+  const score = p.compatScore ?? computeCompatScore(currentProfile, p);
   const scoreClass = getCompatColor(score);
   const tags = (p.tags || []).slice(0, 3);
 
@@ -1633,7 +1737,7 @@ function makeCard(p, cls) {
       </div>
       <div class="card-section">
         <div class="card-section-label">🎯 ${isInv?'Profil':'Pitch'}</div>
-        <div class="card-section-value">${bio.substring(0,110)}${bio.length>110?'…':''}</div>
+        <div class="card-section-value">${bio}</div>
       </div>
       <div class="card-compat">
         <span style="font-size:12px;color:var(--gray)">Compatibilité</span>
@@ -1648,34 +1752,41 @@ function makeCard(p, cls) {
 // DRAG & SWIPE
 // ═══════════════════════════════════════
 function setupDrag(card, profile) {
+  // Les listeners de la carte précédente (dont ceux posés sur window) sont
+  // retirés : avant, chaque carte en ajoutait deux de plus sur window, sans
+  // jamais les enlever, et d'anciennes cartes réagissaient encore à la souris.
+  if (dragAbort) dragAbort.abort();
+  dragAbort = new AbortController();
   if (!card || !profile) return;
-  let startX, startY, isDragging = false;
+  const signal = dragAbort.signal;
+  let startX = 0, startY = 0, isDragging = false;
   const likeOv = card.querySelector('.overlay-like');
   const passOv = card.querySelector('.overlay-pass');
   const superOv = card.querySelector('.overlay-super');
 
-  card.addEventListener('mousedown', e => {
-    startX = e.clientX; startY = e.clientY; isDragging = true;
+  const start = (x, y) => {
+    if (isSwiping) return;
+    startX = x; startY = y; isDragging = true;
     card.style.transition = 'none';
-  });
-  window.addEventListener('mousemove', e => {
+  };
+  const move = (x, y) => {
     if (!isDragging) return;
-    const dx = e.clientX - startX, dy = e.clientY - startY;
+    const dx = x - startX, dy = y - startY;
     card.style.transform = `translate(${dx}px,${dy}px) rotate(${dx * 0.07}deg)`;
     const pct = Math.min(Math.abs(dx) / 100, 1);
-    const isUp = dy < -60;
-    if (dx > 20 && !isUp) { likeOv.style.opacity = pct; passOv.style.opacity = 0; superOv.style.opacity = 0; }
+    const isUp = dy < -60 && Math.abs(dx) < 60;
+    if (isUp) { superOv.style.opacity = Math.min(Math.abs(dy) / 80, 1); likeOv.style.opacity = 0; passOv.style.opacity = 0; }
+    else if (dx > 20) { likeOv.style.opacity = pct; passOv.style.opacity = 0; superOv.style.opacity = 0; }
     else if (dx < -20) { passOv.style.opacity = pct; likeOv.style.opacity = 0; superOv.style.opacity = 0; }
-    else if (isUp) { superOv.style.opacity = Math.min(Math.abs(dy) / 80, 1); likeOv.style.opacity = 0; passOv.style.opacity = 0; }
     else { likeOv.style.opacity = 0; passOv.style.opacity = 0; superOv.style.opacity = 0; }
-  });
-  window.addEventListener('mouseup', e => {
+  };
+  const end = (x, y) => {
     if (!isDragging) return;
     isDragging = false;
-    const dx = e.clientX - startX, dy = e.clientY - startY;
+    const dx = x - startX, dy = y - startY;
     likeOv.style.opacity = 0; passOv.style.opacity = 0; superOv.style.opacity = 0;
     card.style.transition = 'transform .3s ease';
-    // Tap (< 10px movement) → ouvre le profil complet
+    // Tap (< 10px) → profil complet
     if (Math.abs(dx) < 10 && Math.abs(dy) < 10) {
       card.style.transform = '';
       showProfileDetail(profile);
@@ -1685,36 +1796,16 @@ function setupDrag(card, profile) {
     else if (dx > 80) doSwipe('like', card, profile);
     else if (dx < -80) doSwipe('pass', card, profile);
     else card.style.transform = '';
-  });
+  };
 
-  // Touch support
-  card.addEventListener('touchstart', e => { const t = e.touches[0]; startX = t.clientX; startY = t.clientY; isDragging = true; card.style.transition = 'none'; }, {passive:true});
-  card.addEventListener('touchmove', e => {
-    if (!isDragging) return;
-    const t = e.touches[0];
-    const dx = t.clientX - startX, dy = t.clientY - startY;
-    card.style.transform = `translate(${dx}px,${dy}px) rotate(${dx*0.07}deg)`;
-    const pct = Math.min(Math.abs(dx)/100,1);
-    if (dx > 20) { likeOv.style.opacity = pct; passOv.style.opacity = 0; }
-    else if (dx < -20) { passOv.style.opacity = pct; likeOv.style.opacity = 0; }
-    else { likeOv.style.opacity = 0; passOv.style.opacity = 0; }
-  }, {passive:true});
-  card.addEventListener('touchend', e => {
-    if (!isDragging) return; isDragging = false;
-    const t = e.changedTouches[0];
-    const dx = t.clientX - startX, dy = t.clientY - startY;
-    likeOv.style.opacity = 0; passOv.style.opacity = 0;
-    card.style.transition = 'transform .3s ease';
-    // Tap → profil complet
-    if (Math.abs(dx) < 10 && Math.abs(dy) < 10) {
-      card.style.transform = '';
-      showProfileDetail(profile);
-      return;
-    }
-    if (dx > 80) doSwipe('like', card, profile);
-    else if (dx < -80) doSwipe('pass', card, profile);
-    else card.style.transform = '';
-  });
+  card.addEventListener('mousedown', e => start(e.clientX, e.clientY), { signal });
+  window.addEventListener('mousemove', e => move(e.clientX, e.clientY), { signal });
+  window.addEventListener('mouseup', e => end(e.clientX, e.clientY), { signal });
+  // Tactile (le super like vers le haut n'existait qu'à la souris)
+  card.addEventListener('touchstart', e => { const t = e.touches[0]; start(t.clientX, t.clientY); }, { passive: true, signal });
+  card.addEventListener('touchmove', e => { const t = e.touches[0]; move(t.clientX, t.clientY); }, { passive: true, signal });
+  card.addEventListener('touchend', e => { const t = e.changedTouches[0]; end(t.clientX, t.clientY); }, { signal });
+  card.addEventListener('touchcancel', () => { isDragging = false; card.style.transform = ''; }, { signal });
 }
 
 function swipeAction(action) {
@@ -1724,110 +1815,163 @@ function swipeAction(action) {
   doSwipe(action, card, profile);
 }
 
-async function doSwipe(action, card, profile) {
-  // Gate freemium
-  if (action !== 'pass' && !consumeSwipe()) return;
+function isSwipeLimitError(error) {
+  return /SWIPE_LIMIT_REACHED/.test(error?.message || '');
+}
 
-  stats.seen++;
-  document.getElementById('stat-seen').textContent = stats.seen;
-  if (action === 'like' || action === 'super') {
-    stats.likes++;
-    document.getElementById('stat-likes').textContent = stats.likes;
+// Retire un profil swipé des listes (au lieu de "discoverIdx++", qui sautait
+// la carte du dessus quand on swipait depuis la fiche détaillée d'un autre
+// profil, et qui laissait réapparaître les profils swipés après un filtre).
+function removeFromDiscover(profileId) {
+  allDiscoverProfiles = allDiscoverProfiles.filter(p => p.id !== profileId);
+  const idx = discoverProfiles.findIndex(p => p.id === profileId);
+  if (idx !== -1) {
+    discoverProfiles.splice(idx, 1);
+    if (idx < discoverIdx) discoverIdx--;
   }
+}
 
-  // Animate out
+async function doSwipe(action, card, profile) {
+  if (isSwiping || !profile) return; // verrou : un double-clic swipait deux profils
+  if (action !== 'pass' && !consumeSwipe()) return;
+  isSwiping = true;
+
+  // Animation de sortie
   if (action === 'like') { card.style.setProperty('--tx','150px'); card.style.setProperty('--rot','20deg'); }
   else if (action === 'super') { card.style.setProperty('--tx','0px'); card.style.setProperty('--rot','0deg'); card.style.transition = 'transform .35s ease, opacity .35s'; card.style.opacity = '0'; card.style.transform = 'translateY(-80px) scale(0.9)'; }
   else { card.style.setProperty('--tx','-150px'); card.style.setProperty('--rot','-20deg'); }
   if (action !== 'super') card.style.animation = 'flyOut .35s ease forwards';
 
-  // Save to DB
+  const animationDone = new Promise(r => setTimeout(r, 380));
+  let saved = false;
   try {
-    await sb.from('swipes').upsert({ swiper_id: currentProfile.id, swiped_id: profile.id, action });
-    if (action === 'like' || action === 'super') {
-      const { data: theirSwipe } = await sb.from('swipes').select('id')
-        .eq('swiper_id', profile.id).eq('swiped_id', currentProfile.id)
-        .in('action', ['like','super']).maybeSingle();
-      if (theirSwipe) await createMatch(profile);
+    const { error } = await sb.from('swipes')
+      .upsert({ swiper_id: currentProfile.id, swiped_id: profile.id, action }, { onConflict: 'swiper_id,swiped_id' });
+    if (error) throw error;
+    saved = true;
+  } catch (e) {
+    if (action !== 'pass') { swipesLeft = Math.min(FREE_SWIPES_PER_DAY, swipesLeft + 1); }
+    if (isSwipeLimitError(e)) {
+      swipesLeft = 0;
+      showToast('Plus de likes aujourd\'hui ! Passez Premium pour des likes illimités.', 'error', 4000);
+      showPremiumModal();
+    } else {
+      showToast('Erreur réseau, le swipe n\'a pas été enregistré. Réessayez.', 'error');
     }
-  } catch (e) { showToast('Erreur réseau, réessayez.', 'error'); }
+    updateSwipeUI();
+  }
 
-  setTimeout(() => { discoverIdx++; buildCards(); }, 380);
+  await animationDone;
+  if (saved) {
+    stats.seen++;
+    document.getElementById('stat-seen').textContent = stats.seen;
+    if (action === 'like' || action === 'super') {
+      stats.likes++;
+      document.getElementById('stat-likes').textContent = stats.likes;
+    }
+    removeFromDiscover(profile.id);
+  }
+  buildCards(); // la carte revient si l'enregistrement a échoué
+  isSwiping = false;
+
+  if (saved && (action === 'like' || action === 'super')) {
+    try {
+      const match = await findOrCreateMatch(profile.id);
+      if (match) await registerMatch(match, profile, { popup: true });
+    } catch (e) { console.warn('match check:', e.message); }
+  }
 }
 
 // ═══════════════════════════════════════
 // MATCHES
 // ═══════════════════════════════════════
-async function createMatch(profile) {
-  const u1 = currentProfile.id < profile.id ? currentProfile.id : profile.id;
-  const u2 = currentProfile.id < profile.id ? profile.id : currentProfile.id;
-  try {
-    // Cherche si le match existe déjà (évite doublons)
-    let { data: matchData } = await sb.from('matches').select('*').eq('user1_id', u1).eq('user2_id', u2).maybeSingle();
-    if (!matchData) {
-      const { data: ins, error } = await sb.from('matches').insert({ user1_id: u1, user2_id: u2 }).select().single();
-      if (error) { console.error('createMatch insert error:', error); showToast('Erreur lors de la création du match.', 'error'); return; }
-      matchData = ins;
-    }
-    if (!myMatches.find(m => m.match.id === matchData.id)) {
-      myMatches.push({ match: matchData, profile });
-    }
-    document.getElementById('stat-matches').textContent = myMatches.length;
-    updateMatchBadge();
-    showMatchPopup(profile);
-    buildMatchesGrid();
-    buildConversationsList();
-    await triggerAutoNDA(matchData.id, profile);
-  } catch(e) { showToast('Erreur lors de la création du match.', 'error'); }
+function pairFilter(a, b) {
+  return `and(user1_id.eq.${a},user2_id.eq.${b}),and(user1_id.eq.${b},user2_id.eq.${a})`;
 }
 
-async function triggerAutoNDA(matchId, otherProfile) {
+// Retourne le match avec otherId s'il existe (créé par la base quand les deux
+// likes existent). Secours si le trigger SQL n'est pas encore installé : on le
+// crée nous-mêmes, ce que la base n'autorise QUE si les deux likes existent.
+// (Avant : on lisait le swipe de l'autre personne, ce que le RLS interdit,
+// donc aucun match n'était jamais détecté.)
+async function findOrCreateMatch(otherId) {
+  const me = currentProfile.id;
+  const { data: rows, error } = await sb.from('matches').select('*').or(pairFilter(me, otherId)).limit(1);
+  if (error) throw error;
+  if (rows?.length) return rows[0];
+
+  const { data: theirLike } = await sb.from('swipes').select('swiper_id')
+    .eq('swiper_id', otherId).eq('swiped_id', me).in('action', ['like', 'super']).limit(1);
+  if (!theirLike?.length) return null;
+
+  const u1 = me < otherId ? me : otherId;
+  const u2 = me < otherId ? otherId : me;
+  const { data: ins, error: insErr } = await sb.from('matches').insert({ user1_id: u1, user2_id: u2 }).select().single();
+  if (!insErr) return ins;
+  // Créé en parallèle par l'autre personne ou par la base → on relit
+  const { data: retry } = await sb.from('matches').select('*').or(pairFilter(me, otherId)).limit(1);
+  return retry?.[0] || null;
+}
+
+// Ajoute un match à l'état local, crée l'accord si besoin et affiche la popup
+// une seule fois par match (le temps réel et le swipe pouvaient l'afficher deux fois).
+async function registerMatch(matchRow, profile, { popup = false } = {}) {
+  profile = normalizeProfile(profile);
+  if (!myMatches.find(m => m.match.id === matchRow.id)) {
+    myMatches.push({ match: matchRow, profile, compatScore: computeCompatScore(currentProfile, profile) });
+  }
+  document.getElementById('stat-matches').textContent = myMatches.length;
+  updateMatchBadge();
+  buildMatchesGrid();
+  buildConversationsList();
+  loadLikesReceived();
+  await ensureAgreement(matchRow.id, profile);
+  if (popup && !shownMatchPopups.has(matchRow.id)) {
+    shownMatchPopups.add(matchRow.id);
+    showMatchPopup(profile, matchRow.id);
+  }
+}
+
+// L'accord vierge est normalement créé par la base avec le match ; ce secours
+// couvre les anciens matchs. La base force toujours un accord non signé.
+async function ensureAgreement(matchId, otherProfile) {
   try {
-    // Vérifie qu'aucun accord n'existe déjà
-    const { data: existing } = await sb.from('agreements')
-      .select('id').eq('match_id', matchId).maybeSingle();
-    if (existing) return;
-
+    const { data: existing } = await sb.from('agreements').select('id').eq('match_id', matchId).limit(1);
+    if (existing?.length) return;
     const isE = currentProfile.user_type === 'entrepreneur';
-    const entrepreneurId = isE ? currentProfile.id : otherProfile.id;
-    const investorId = isE ? otherProfile.id : currentProfile.id;
-
-    // Crée l'accord non signé — les deux parties doivent signer avant d'échanger
     const { error } = await sb.from('agreements').insert({
       match_id: matchId,
-      entrepreneur_id: entrepreneurId,
-      investor_id: investorId,
+      entrepreneur_id: isE ? currentProfile.id : otherProfile.id,
+      investor_id: isE ? otherProfile.id : currentProfile.id,
       type: 'nda',
       terms: {},
       entrepreneur_signed: false,
       investor_signed: false,
     });
-    if (error) console.warn('Accord init error:', error.message);
-  } catch(e) { console.warn('Accord init:', e.message); }
+    if (error && error.code !== '23505') console.warn('Accord init error:', error.message);
+  } catch (e) { console.warn('Accord init:', e.message); }
 }
 
 async function loadMatches() {
   const { data: matchRows, error } = await sb.from('matches').select('*')
-    .or(`user1_id.eq.${currentProfile.id},user2_id.eq.${currentProfile.id}`);
+    .or(`user1_id.eq.${currentProfile.id},user2_id.eq.${currentProfile.id}`)
+    .order('created_at', { ascending: true });
   if (error) { console.error('loadMatches error:', error); return; }
-  if (!matchRows || !matchRows.length) {
+  const rows = matchRows || [];
+  rows.forEach(m => shownMatchPopups.add(m.id)); // matchs déjà connus : pas de popup
+  if (!rows.length) {
     myMatches = [];
-    updateMatchBadge();
-    buildMatchesGrid();
-    buildConversationsList();
-    loadLikesReceived();
-    document.getElementById('stat-matches').textContent = 0;
-    return;
+  } else {
+    const otherIds = rows.map(m => m.user1_id === currentProfile.id ? m.user2_id : m.user1_id);
+    const { data: profiles } = await sb.from('profiles').select('*').in('id', otherIds);
+    const profileMap = {};
+    (profiles || []).forEach(p => { profileMap[p.id] = normalizeProfile(p); });
+    myMatches = rows.map(m => {
+      const otherId = m.user1_id === currentProfile.id ? m.user2_id : m.user1_id;
+      const profile = profileMap[otherId];
+      return { match: m, profile, compatScore: profile ? computeCompatScore(currentProfile, profile) : 0 };
+    }).filter(m => m.profile);
   }
-  const otherIds = matchRows.map(m => m.user1_id === currentProfile.id ? m.user2_id : m.user1_id);
-  const { data: profiles } = await sb.from('profiles').select('*').in('id', otherIds);
-  const profileMap = {};
-  (profiles || []).forEach(p => { profileMap[p.id] = p; });
-  myMatches = matchRows.map(m => {
-    const otherId = m.user1_id === currentProfile.id ? m.user2_id : m.user1_id;
-    const profile = profileMap[otherId];
-    return { match: m, profile, compatScore: m.compat_score || (profile ? computeCompatScore(currentProfile, profile) : 0) };
-  }).filter(m => m.profile);
   updateMatchBadge();
   buildMatchesGrid();
   buildConversationsList();
@@ -1842,24 +1986,28 @@ function updateMatchBadge() {
 }
 
 async function loadLikesReceived() {
+  if (!currentProfile) return;
   const FREE_LIKES_VISIBLE = 3;
-  const matchedIds = myMatches.map(m => m.profile?.id).filter(Boolean);
-  // Récupère les swipes reçus
-  const { data: likes } = await sb.from('swipes')
-    .select('swiper_id')
+  const section = document.getElementById('likes-section');
+  const matchedIds = new Set(myMatches.map(m => m.profile?.id).filter(Boolean));
+  // Likes ET super likes reçus (avant : les super likes étaient ignorés)
+  const { data: likes, error } = await sb.from('swipes')
+    .select('swiper_id, action, created_at')
     .eq('swiped_id', currentProfile.id)
-    .eq('action', 'like')
+    .in('action', ['like', 'super'])
     .order('created_at', { ascending: false });
-  if (!likes || !likes.length) { document.getElementById('likes-section').style.display = 'none'; return; }
-  // Charge les profils séparément (évite dépendance FK)
-  const swiperIds = likes.map(l => l.swiper_id);
+  if (error) { console.warn('loadLikesReceived:', error.message); section.style.display = 'none'; return; }
+  const unmatchedLikes = (likes || []).filter(l => !matchedIds.has(l.swiper_id) && UUID_RE.test(l.swiper_id));
+  if (!unmatchedLikes.length) { section.style.display = 'none'; return; }
+
+  const swiperIds = [...new Set(unmatchedLikes.map(l => l.swiper_id))];
   const { data: swiperProfiles } = await sb.from('profiles').select('id,name,emoji,user_type,location,sector').in('id', swiperIds);
   const profileMap = {};
-  (swiperProfiles || []).forEach(p => { profileMap[p.id] = p; });
-  const likesWithProfiles = likes.map(l => ({ swiper_id: l.swiper_id, profiles: profileMap[l.swiper_id] || null })).filter(l => l.profiles);
+  (swiperProfiles || []).forEach(p => { profileMap[p.id] = normalizeProfile(p); });
+  const unmatched = unmatchedLikes
+    .map(l => ({ swiper_id: l.swiper_id, isSuper: l.action === 'super', profiles: profileMap[l.swiper_id] || null }))
+    .filter(l => l.profiles);
 
-  const unmatched = likesWithProfiles.filter(l => !matchedIds.includes(l.swiper_id));
-  const section = document.getElementById('likes-section');
   const grid = document.getElementById('likes-grid');
   const badge = document.getElementById('likes-count-badge');
   const hint = document.getElementById('likes-premium-hint');
@@ -1880,12 +2028,12 @@ async function loadLikesReceived() {
       <div style="font-size:32px;margin-bottom:8px;">${escapeHtml(p?.emoji||'💼')}</div>
       <div style="font-size:13px;font-weight:600;color:var(--white);">${escapeHtml(p?.name||'—')}</div>
       <div style="font-size:11px;color:var(--gray);margin-top:4px;">${escapeHtml(p?.user_type==='investisseur'?'Investisseur':'Entrepreneur')}</div>
-      <div style="margin-top:10px;font-size:11px;color:var(--gold);font-weight:600;">❤️ vous a liké</div>
-      <div style="margin-top:8px;font-size:11px;color:var(--navy-mid);background:var(--gold);border-radius:6px;padding:4px 8px;display:inline-block;font-weight:700;">Envoyer un message →</div>
+      <div style="margin-top:10px;font-size:11px;color:var(--gold);font-weight:600;">${l.isSuper ? '⭐ vous a super liké' : '❤️ vous a liké'}</div>
+      <div style="margin-top:8px;font-size:11px;color:var(--navy-mid);background:var(--gold);border-radius:6px;padding:4px 8px;display:inline-block;font-weight:700;">Liker en retour →</div>
     </div>`;
   }).join('');
 
-  // Cartes floutées (non-premium) — on montre une silhouette par like caché
+  // Cartes floutées (non-premium) — une silhouette par like caché
   let lockedCards = '';
   if (!isPremium && hidden > 0) {
     const fakeEmojis = ['💼','🚀','💡','📊','🏦','💎'];
@@ -1912,60 +2060,35 @@ async function loadLikesReceived() {
   grid.innerHTML = visibleCards + lockedCards;
 }
 
+// "Liker en retour" depuis la liste des likes reçus → match immédiat.
 async function openLikeChat(swiperId) {
   if (!currentProfile) { showToast('Session expirée, rechargez la page.', 'error'); return; }
+  if (!UUID_RE.test(swiperId)) return;
   try {
-    // Vérifie si déjà matché
-    await loadMatches();
     const existing = myMatches.find(m => m.profile?.id === swiperId);
-    if (existing) {
-      await openMatchChat(existing.match.id, existing.profile.id);
-      return;
-    }
+    if (existing) { await openMatchChat(existing.match.id, existing.profile.id); return; }
 
-    // Charge le profil de la personne qui a liké
     const { data: profile, error: profileErr } = await sb.from('profiles').select('*').eq('id', swiperId).maybeSingle();
     if (profileErr || !profile) { showToast('Profil introuvable.', 'error'); return; }
 
-    // Enregistre le swipe retour seulement s'il n'existe pas déjà
-    const { data: existingSwipe } = await sb.from('swipes')
-      .select('id').eq('swiper_id', currentProfile.id).eq('swiped_id', swiperId).maybeSingle();
-    if (!existingSwipe) {
-      const { error: swipeErr } = await sb.from('swipes').insert({ swiper_id: currentProfile.id, swiped_id: swiperId, action: 'like' });
-      if (swipeErr) console.warn('Swipe insert warn:', swipeErr.message);
+    // Like retour. upsert : un ancien "pass" est remplacé par un like (avant,
+    // l'ancien swipe bloquait l'enregistrement du like).
+    if (!consumeSwipe()) return;
+    const { error: swipeErr } = await sb.from('swipes')
+      .upsert({ swiper_id: currentProfile.id, swiped_id: swiperId, action: 'like' }, { onConflict: 'swiper_id,swiped_id' });
+    if (swipeErr) {
+      swipesLeft = Math.min(FREE_SWIPES_PER_DAY, swipesLeft + 1); updateSwipeUI();
+      if (isSwipeLimitError(swipeErr)) { swipesLeft = 0; updateSwipeUI(); showPremiumModal(); showToast('Plus de likes aujourd\'hui ! Passez Premium.', 'error'); return; }
+      showToast('Erreur : ' + swipeErr.message, 'error');
+      return;
     }
+    removeFromDiscover(swiperId);
+    buildCards();
 
-    // Cherche ou crée le match
-    const u1 = currentProfile.id < swiperId ? currentProfile.id : swiperId;
-    const u2 = currentProfile.id < swiperId ? swiperId : currentProfile.id;
-
-    let { data: matchRow, error: selErr } = await sb.from('matches').select('*')
-      .eq('user1_id', u1).eq('user2_id', u2).maybeSingle();
-
-    if (!matchRow) {
-      const { data: ins, error: insErr } = await sb.from('matches')
-        .insert({ user1_id: u1, user2_id: u2 }).select().single();
-      if (insErr) {
-        console.error('Match insert error:', insErr);
-        // Peut-être que le match vient d'être créé en parallèle — retente SELECT
-        const { data: retry } = await sb.from('matches').select('*').eq('user1_id', u1).eq('user2_id', u2).maybeSingle();
-        if (!retry) { showToast('Erreur création du match : ' + insErr.message, 'error'); return; }
-        matchRow = retry;
-      } else {
-        matchRow = ins;
-      }
-    }
-
-    if (!myMatches.find(m => m.match.id === matchRow.id)) {
-      myMatches.push({ match: matchRow, profile, compatScore: computeCompatScore(currentProfile, profile) });
-    }
-    updateMatchBadge();
-    const statEl = document.getElementById('stat-matches');
-    if (statEl) statEl.textContent = myMatches.length;
-    buildMatchesGrid();
-    buildConversationsList();
-    loadLikesReceived();
-    await triggerAutoNDA(matchRow.id, profile);
+    const matchRow = await findOrCreateMatch(swiperId);
+    if (!matchRow) { showToast('Le match n\'a pas pu être créé. Réessayez.', 'error'); return; }
+    shownMatchPopups.add(matchRow.id); // on ouvre directement la conversation
+    await registerMatch(matchRow, profile);
     await openMatchChat(matchRow.id, profile.id);
   } catch(e) {
     console.error('openLikeChat error:', e);
@@ -1977,15 +2100,16 @@ function buildMatchesGrid() {
   const grid = document.getElementById('matches-grid');
   if (!myMatches.length) { grid.innerHTML = '<div class="empty-state"><div class="icon">✦</div><h3>Pas encore de matchs</h3><p>Continuez à swiper !</p></div>'; return; }
   grid.innerHTML = myMatches.map(({ match, profile, compatScore }) => {
-    const score = compatScore || computeCompatScore(currentProfile, profile);
+    const score = compatScore ?? computeCompatScore(currentProfile, profile);
+    const role = [profile.user_type === 'investisseur' ? (profile.investor_type || 'Investisseur') : 'Entrepreneur', profile.location].filter(Boolean).join(' · ');
     return `
     <div class="match-card" onclick="openMatchChat('${match.id}','${profile.id}')">
       <div class="match-avatar">${escapeHtml(profile.emoji||'💼')}</div>
       <div class="match-name">${escapeHtml(profile.name)}</div>
-      <div class="match-role">${escapeHtml(profile.user_type==='investisseur'?profile.investor_type:'Entrepreneur')} · ${escapeHtml(profile.location||'')}</div>
+      <div class="match-role">${escapeHtml(role)}</div>
       <div class="match-compat">Compatibilité ${score}% ✦</div>
       <div class="match-footer">
-        <span class="match-time">Match récent</span>
+        <span class="match-time">${match.created_at ? 'Match du ' + new Date(match.created_at).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' }) : 'Match récent'}</span>
         <button class="msg-btn">Message →</button>
       </div>
     </div>`;
@@ -2003,91 +2127,80 @@ function buildConversationsList() {
       <div class="convo-avatar">${escapeHtml(profile.emoji||'💼')}</div>
       <div class="convo-info">
         <div class="convo-name">${escapeHtml(profile.name)}</div>
-        <div class="convo-last">${profile.user_type==='investisseur'?escapeHtml(profile.investor_type):'Entrepreneur'}</div>
+        <div class="convo-last">${profile.user_type==='investisseur'?escapeHtml(profile.investor_type || 'Investisseur'):'Entrepreneur'}</div>
       </div>
     </div>`).join('');
+}
+
+const AGREEMENT_FIELDS = 'id, type, terms, signed_at, agreement_hash, entrepreneur_id, investor_id, entrepreneur_signed, investor_signed';
+
+function agreementStatus(agreement) {
+  const legacySigned = !!agreement.signed_at && agreement.entrepreneur_signed == null && agreement.investor_signed == null;
+  const isE = agreement.entrepreneur_id === currentProfile.id;
+  return {
+    mySigned: legacySigned || !!(isE ? agreement.entrepreneur_signed : agreement.investor_signed),
+    otherSigned: legacySigned || !!(isE ? agreement.investor_signed : agreement.entrepreneur_signed),
+    bothSigned: legacySigned || !!(agreement.entrepreneur_signed && agreement.investor_signed),
+  };
+}
+
+// Empreinte de l'état d'un accord : sert à ne rafraîchir le chat (temps réel)
+// que quand quelque chose a vraiment changé.
+function agreementFingerprint(a) {
+  return [a.entrepreneur_signed, a.investor_signed, a.agreement_hash, a.type, a.terms?.proposal?.id || ''].join('|');
 }
 
 async function openMatchChat(matchId, profileId) {
   activeMatchId = matchId;
   showPage('messages', document.querySelector('button.nav-item[onclick*="messages"]'));
   buildConversationsList();
+  // Le temps réel de la conversation précédente est coupé
+  if (realtimeChannel) { sb.removeChannel(realtimeChannel); realtimeChannel = null; }
 
   let matchData = myMatches.find(m => m.match.id === matchId);
   if (!matchData) {
     await loadMatches();
     matchData = myMatches.find(m => m.match.id === matchId);
   }
+  if (activeMatchId !== matchId) return; // l'utilisateur a ouvert une autre conversation entre-temps
   if (!matchData) { showToast('Impossible de charger ce chat. Réessayez.', 'error'); return; }
   const p = matchData.profile;
-  const score = matchData.compatScore || computeCompatScore(currentProfile, p);
+  const score = matchData.compatScore ?? computeCompatScore(currentProfile, p);
   const area = document.getElementById('chat-area');
+  const role = [p.user_type === 'investisseur' ? (p.investor_type || 'Investisseur') : 'Entrepreneur', p.location].filter(Boolean).join(' · ');
 
   // ── En-tête commun ──
   const headerHTML = `
     <div class="chat-header">
       <div class="convo-avatar">${escapeHtml(p.emoji||'💼')}</div>
-      <div><div class="cname">${escapeHtml(p.name)}</div><div class="crole">${escapeHtml(p.user_type==='investisseur'?p.investor_type:'Entrepreneur')} · ${escapeHtml(p.location||'')}</div></div>
+      <div><div class="cname">${escapeHtml(p.name)}</div><div class="crole">${escapeHtml(role)}</div></div>
       <div class="chat-verified">✓ Vérifié</div>
       <div class="chat-compat">${score}% match</div>
     </div>`;
 
-  // ── Vérifie si un accord existe ──
-  const { data: agreement } = await sb.from('agreements')
-    .select('id, type, signed_at, entrepreneur_id, investor_id, entrepreneur_signed, investor_signed')
-    .eq('match_id', matchId)
-    .limit(1).maybeSingle();
-
+  // ── Accord du match (créé avec le match ; secours pour les anciens matchs) ──
+  let { data: agreement } = await sb.from('agreements').select(AGREEMENT_FIELDS).eq('match_id', matchId).limit(1).maybeSingle();
   if (!agreement) {
-    // Pas d'accord — le créer maintenant (matchs existants ou création manquée)
-    const isE = currentProfile.user_type === 'entrepreneur';
-    const entrepreneurId = isE ? currentProfile.id : p.id;
-    const investorId     = isE ? p.id : currentProfile.id;
-    const { error: createErr } = await sb.from('agreements').insert({
-      match_id: matchId,
-      entrepreneur_id: entrepreneurId,
-      investor_id: investorId,
-      type: 'nda',
-      terms: {},
-      entrepreneur_signed: false,
-      investor_signed: false,
-    });
-    if (createErr && createErr.code !== '23505') {
-      // 23505 = unique violation : un autre insert concurrent, on continue quand même
-      showToast('Erreur création accord : ' + createErr.message, 'error');
-    }
-    // Re-charge l'accord qu'on vient de créer (ou qui existait déjà)
-    const { data: freshAgreement } = await sb.from('agreements')
-      .select('id, type, signed_at, entrepreneur_id, investor_id, entrepreneur_signed, investor_signed')
-      .eq('match_id', matchId)
-      .limit(1).maybeSingle();
-    if (!freshAgreement) {
-      area.innerHTML = headerHTML + `
-        <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px;text-align:center;gap:16px;">
-          <div style="width:72px;height:72px;background:rgba(201,168,76,0.08);border:2px solid rgba(201,168,76,0.25);border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:32px;">⚠️</div>
-          <div>
-            <h3 style="color:var(--white);font-size:17px;margin:0 0 8px;font-weight:700;">Erreur de chargement</h3>
-            <p style="color:var(--gray);font-size:13px;max-width:300px;margin:0 auto;line-height:1.6;">Impossible de préparer l'accord. Réessayez.</p>
-          </div>
-          <button onclick="openMatchChat('${matchId}','${p.id}')" style="padding:12px 28px;background:rgba(201,168,76,0.08);border:1px solid rgba(201,168,76,0.3);border-radius:10px;color:var(--gold);font-family:'DM Sans',sans-serif;font-size:14px;font-weight:600;cursor:pointer;">
-            🔄 Réessayer
-          </button>
-        </div>`;
-      return;
-    }
-    // On a l'accord — continuer avec le rendu normal ci-dessous
-    return openMatchChat(matchId, profileId);
+    await ensureAgreement(matchId, p);
+    ({ data: agreement } = await sb.from('agreements').select(AGREEMENT_FIELDS).eq('match_id', matchId).limit(1).maybeSingle());
   }
-
-  // Compat backwards : uniquement si les colonnes booléennes sont NULL (accord vraiment ancien, avant migration)
-  // Si elles sont false/true, on utilise les vraies valeurs
-  const legacySigned = !!agreement.signed_at
-    && agreement.entrepreneur_signed === null
-    && agreement.investor_signed === null;
-  const isE = agreement.entrepreneur_id === currentProfile.id;
-  const mySigned    = legacySigned || (isE ? agreement.entrepreneur_signed : agreement.investor_signed);
-  const otherSigned = legacySigned || (isE ? agreement.investor_signed    : agreement.entrepreneur_signed);
-  const bothSigned  = legacySigned || (agreement.entrepreneur_signed && agreement.investor_signed);
+  if (activeMatchId !== matchId) return;
+  if (!agreement) {
+    area.innerHTML = headerHTML + `
+      <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px;text-align:center;gap:16px;">
+        <div style="width:72px;height:72px;background:rgba(201,168,76,0.08);border:2px solid rgba(201,168,76,0.25);border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:32px;">⚠️</div>
+        <div>
+          <h3 style="color:var(--white);font-size:17px;margin:0 0 8px;font-weight:700;">Erreur de chargement</h3>
+          <p style="color:var(--gray);font-size:13px;max-width:300px;margin:0 auto;line-height:1.6;">Impossible de préparer l'accord. Réessayez.</p>
+        </div>
+        <button onclick="openMatchChat('${matchId}','${p.id}')" style="padding:12px 28px;background:rgba(201,168,76,0.08);border:1px solid rgba(201,168,76,0.3);border-radius:10px;color:var(--gold);font-family:'DM Sans',sans-serif;font-size:14px;font-weight:600;cursor:pointer;">
+          🔄 Réessayer
+        </button>
+      </div>`;
+    return;
+  }
+  agreementStates[matchId] = agreementFingerprint(agreement);
+  const { mySigned, otherSigned } = agreementStatus(agreement);
 
   if (!mySigned) {
     // 📝 L'utilisateur courant doit signer
@@ -2148,33 +2261,82 @@ async function openMatchChat(matchId, profileId) {
   }
 
   // ✅ Les deux ont signé — messagerie déverrouillée
+  // Accord signé mais jamais finalisé (ex. les deux signatures au même moment,
+  // ou email en échec) : on relance la finalisation, sans risque de doublon.
+  if (!agreement.agreement_hash && agreement.entrepreneur_signed && agreement.investor_signed) {
+    finalizeAgreement(matchId, { silent: true });
+  }
   const signedDate = agreement.signed_at
     ? new Date(agreement.signed_at).toLocaleDateString('fr-FR', { day:'2-digit', month:'short', year:'numeric' })
     : '';
   const contractLabel = agreement.type === 'ncnda' ? 'NCNDA complet' : 'NDA';
+  const sealLabel = agreement.type === 'ncnda' ? '✦ Modifier les termes' : '✦ Sceller l\'accord';
 
   area.innerHTML = headerHTML + `
+    <div id="seal-banner">${renderSealBanner(agreement, p, matchId)}</div>
     <div class="messages-list" id="msgs-area"></div>
     <div style="padding:8px 16px;background:var(--navy-mid);border-top:1px solid rgba(255,255,255,0.04);">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
         <div style="display:flex;align-items:center;gap:8px;min-width:0;">
           <span style="display:inline-flex;align-items:center;gap:5px;padding:5px 10px;background:rgba(46,213,115,0.1);border:1px solid rgba(46,213,115,0.3);border-radius:20px;color:#2ed573;font-size:11px;font-weight:700;white-space:nowrap;">
             ✅ ${contractLabel} signé${signedDate ? ' · ' + signedDate : ''}
           </span>
         </div>
-        <button onclick="downloadNDA('${matchId}')" id="dl-nda-btn" style="flex-shrink:0;padding:7px 14px;background:rgba(201,168,76,0.08);border:1px solid rgba(201,168,76,0.3);border-radius:8px;color:var(--gold);font-family:'DM Sans',sans-serif;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;transition:all .2s;" onmouseover="this.style.background='rgba(201,168,76,0.15)'" onmouseout="this.style.background='rgba(201,168,76,0.08)'">
-          📄 Télécharger le contrat
-        </button>
+        <div style="display:flex;gap:8px;">
+          <button onclick="openSealModal('${matchId}','${p.id}')" id="seal-open-btn" style="flex-shrink:0;padding:7px 14px;background:rgba(201,168,76,0.08);border:1px solid rgba(201,168,76,0.3);border-radius:8px;color:var(--gold);font-family:'DM Sans',sans-serif;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;">
+            ${sealLabel}
+          </button>
+          <button onclick="downloadNDA('${matchId}')" id="dl-nda-btn" style="flex-shrink:0;padding:7px 14px;background:rgba(201,168,76,0.08);border:1px solid rgba(201,168,76,0.3);border-radius:8px;color:var(--gold);font-family:'DM Sans',sans-serif;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;transition:all .2s;" onmouseover="this.style.background='rgba(201,168,76,0.15)'" onmouseout="this.style.background='rgba(201,168,76,0.08)'">
+            📄 Télécharger le contrat
+          </button>
+        </div>
       </div>
     </div>
     <div class="chat-input-area">
-      <input class="chat-input" id="chat-input" placeholder="Votre message…" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendMessage('${matchId}');}"/>
+      <input class="chat-input" id="chat-input" maxlength="2000" placeholder="Votre message…" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendMessage('${matchId}');}"/>
       <button class="send-btn" id="send-btn" onclick="sendMessage('${matchId}')">→</button>
     </div>`;
 
   await loadMessages(matchId);
+  if (activeMatchId !== matchId) return;
   setupRealtimeMessages(matchId);
   setTimeout(() => document.getElementById('chat-input')?.focus(), 100);
+}
+
+// Bandeau de la proposition de NCNDA (montant + conditions) en attente
+function renderSealBanner(agreement, otherProfile, matchId) {
+  const proposal = agreement.terms?.proposal;
+  if (!proposal) return '';
+  const mine = proposal.proposed_by === currentProfile.id;
+  const box = 'margin:12px 16px 0;padding:14px 16px;background:rgba(201,168,76,0.08);border:1px solid rgba(201,168,76,0.3);border-radius:12px;font-size:13px;color:var(--gray);line-height:1.6;';
+  const btn = 'padding:8px 14px;border-radius:8px;font-family:\'DM Sans\',sans-serif;font-size:12px;font-weight:700;cursor:pointer;';
+  const details = `<div style="margin:6px 0 10px;color:var(--white);">💰 Montant : <strong>${escapeHtml(proposal.amount)}</strong>${proposal.conditions ? `<br>📋 Conditions : ${escapeHtml(proposal.conditions)}` : ''}</div>`;
+  if (mine) {
+    return `<div style="${box}">⏳ <strong style="color:var(--gold)">Proposition de NCNDA envoyée</strong> — en attente de l'accord de ${escapeHtml(otherProfile.name)}.${details}
+      <button style="${btn}background:transparent;border:1px solid rgba(224,92,106,0.5);color:#F09090;" onclick="respondSeal('${matchId}','${proposal.id}','decline')">Retirer la proposition</button></div>`;
+  }
+  return `<div style="${box}">✦ <strong style="color:var(--gold)">${escapeHtml(otherProfile.name)} propose de sceller un NCNDA complet</strong>${details}
+    <div style="font-size:11px;margin-bottom:10px;">En acceptant, vous signez le NCNDA à ces conditions (commission InvestMatch calculée sur ce montant). Le PDF est envoyé par email aux deux parties.</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button id="seal-accept-btn" style="${btn}background:var(--gold);border:none;color:var(--navy);" onclick="respondSeal('${matchId}','${proposal.id}','accept')">✍️ Accepter et signer</button>
+      <button style="${btn}background:transparent;border:1px solid rgba(224,92,106,0.5);color:#F09090;" onclick="respondSeal('${matchId}','${proposal.id}','decline')">Refuser</button>
+    </div></div>`;
+}
+
+// Appelle la finalisation côté serveur (hash + date + email du PDF).
+// Le serveur relit les signatures en base : aucun risque de double envoi.
+async function finalizeAgreement(matchId, { silent = false } = {}) {
+  try {
+    const res = await fetch('/api/send-nda', {
+      method: 'POST',
+      headers: await authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ matchId }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (silent) return;
+    if (res.ok && !d.alreadyFinalized) showToast('✦ Accord finalisé ! PDF envoyé par email aux deux parties.', 'success', 6000);
+    else if (!res.ok) showToast(d.error || 'Accord signé, mais la finalisation a échoué. Réessayez plus tard.', 'info', 6000);
+  } catch (e) { console.warn('send-nda:', e.message); }
 }
 
 async function signNCNDA(matchId, agreementId, profileId) {
@@ -2182,8 +2344,7 @@ async function signNCNDA(matchId, agreementId, profileId) {
   if (btn) { btn.disabled = true; btn.textContent = '⏳ Signature en cours…'; }
   try {
     const { data: agr } = await sb.from('agreements')
-      .select('entrepreneur_id, investor_id, entrepreneur_signed, investor_signed, terms')
-      .eq('id', agreementId).maybeSingle();
+      .select('entrepreneur_id, investor_id').eq('id', agreementId).maybeSingle();
     if (!agr) { showToast('Accord introuvable.', 'error'); return; }
 
     const isE = agr.entrepreneur_id === currentProfile.id;
@@ -2192,34 +2353,31 @@ async function signNCNDA(matchId, agreementId, profileId) {
       .eq('id', agreementId);
     if (updErr) { showToast('Erreur lors de la signature : ' + updErr.message, 'error'); return; }
 
-    const otherAlreadySigned = isE ? agr.investor_signed : agr.entrepreneur_signed;
-    if (otherAlreadySigned) {
-      showToast('✦ Les deux parties ont signé ! Génération du PDF...', 'success', 3000);
-      try {
-        const res = await fetch('/api/send-nda', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ matchId, entrepreneurId: agr.entrepreneur_id, investorId: agr.investor_id, type: 'nda', terms: agr.terms || {} })
-        });
-        const d = await res.json().catch(() => ({}));
-        if (res.ok) showToast('✦ NCNDA finalisé ! PDF envoyé par email aux deux parties.', 'success', 6000);
-        else showToast('Contrat signé · Erreur email : ' + (d.error || ''), 'info', 5000);
-      } catch(e) { console.warn('send-nda:', e.message); }
+    // On relit l'état APRÈS sa propre signature : si l'autre partie a signé
+    // pendant ce temps, la finalisation n'était jamais déclenchée avant.
+    const { data: fresh } = await sb.from('agreements')
+      .select('entrepreneur_signed, investor_signed').eq('id', agreementId).maybeSingle();
+    if (fresh?.entrepreneur_signed && fresh?.investor_signed) {
+      showToast('✦ Les deux parties ont signé ! Génération du PDF…', 'success', 3000);
+      await finalizeAgreement(matchId);
     } else {
       showToast("✅ Signature enregistrée ! En attente de l'autre partie.", 'success', 4000);
     }
     await openMatchChat(matchId, profileId);
   } catch(e) {
     showToast('Erreur : ' + e.message, 'error');
-    if (btn) { btn.disabled = false; btn.textContent = '✍️ Signer électroniquement'; }
+  } finally {
+    const b = document.getElementById('ncnda-sign-btn');
+    if (b && b.textContent.includes('Signature en cours')) { b.disabled = false; b.textContent = '✍️ Signer électroniquement'; }
   }
 }
 
 async function downloadNDA(matchId) {
   const btn = document.getElementById('dl-nda-btn');
+  const label = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = '⏳ Génération…'; }
   try {
-    const res = await fetch(`/api/download-nda?matchId=${encodeURIComponent(matchId)}`);
+    const res = await fetch(`/api/download-nda?matchId=${encodeURIComponent(matchId)}`, { headers: await authHeaders() });
     if (!res.ok) {
       const d = await res.json().catch(() => ({}));
       showToast('Erreur PDF : ' + (d.error || 'Réessayez'), 'error');
@@ -2233,69 +2391,86 @@ async function downloadNDA(matchId) {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast('PDF téléchargé avec succès !', 'success');
   } catch(e) {
-    showToast('Erreur téléchargement PDF.', 'error');
+    showToast('Erreur téléchargement PDF : ' + e.message, 'error');
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '📄 Télécharger le NCNDA'; }
+    if (btn) { btn.disabled = false; btn.textContent = label.trim() || '📄 Télécharger le contrat'; }
   }
 }
 
+const MESSAGES_PAGE = 100;
+
 async function loadMessages(matchId) {
-  const { data } = await sb.from('messages').select('*').eq('match_id', matchId).order('created_at').limit(100);
+  // Les 100 messages les PLUS RÉCENTS (avant : les 100 plus anciens, donc les
+  // nouveaux messages disparaissaient des longues conversations).
+  const { data, error } = await sb.from('messages').select('*').eq('match_id', matchId)
+    .order('created_at', { ascending: false }).limit(MESSAGES_PAGE);
   const area = document.getElementById('msgs-area');
-  if (!area) return;
+  if (!area || activeMatchId !== matchId) return;
+  if (error) { showToast('Erreur de chargement des messages.', 'error'); return; }
   area.innerHTML = '';
-  (data || []).forEach(m => appendMessageBubble(m, false));
+  const rows = (data || []).reverse();
+  if (rows.length === MESSAGES_PAGE) {
+    area.insertAdjacentHTML('afterbegin', '<div style="text-align:center;font-size:11px;color:var(--gray);padding:8px;">Seuls les 100 derniers messages sont affichés.</div>');
+  }
+  rows.forEach(m => appendMessageBubble(m, false));
   area.scrollTop = area.scrollHeight;
 }
 
 function appendMessageBubble(msg, animate = true) {
   const area = document.getElementById('msgs-area');
-  if (!area) return;
+  if (!area) return null;
   const isMine = msg.sender_id === currentProfile.id;
   const time = new Date(msg.created_at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
   const wrapper = document.createElement('div');
   wrapper.className = animate ? 'msg-entry' : '';
+  if (msg.id) wrapper.dataset.msgId = msg.id;
   wrapper.innerHTML = `
     <div class="msg-bubble ${isMine?'sent':'received'}">${escapeHtml(msg.content)}</div>
     <div class="msg-time" style="text-align:${isMine?'right':'left'}">${time}</div>`;
   area.appendChild(wrapper);
   area.scrollTop = area.scrollHeight;
+  return wrapper;
 }
+
+const MAX_MESSAGE_LENGTH = 2000;
 
 async function sendMessage(matchId) {
   if (isSending) return;
-  const now = Date.now();
-  if (now - lastMessageTime < 1500) return;
-  lastMessageTime = now;
   const input = document.getElementById('chat-input');
   const sendBtn = document.getElementById('send-btn');
   const content = input?.value?.trim();
-  if (!content || content.length > 2000) return;
+  if (!content) return;
+  if (content.length > MAX_MESSAGE_LENGTH) {
+    // Avant : le message était ignoré sans aucune explication
+    showToast(`Message trop long (${content.length}/${MAX_MESSAGE_LENGTH} caractères).`, 'error');
+    return;
+  }
+  const now = Date.now();
+  if (now - lastMessageTime < 1500) { showToast('Doucement… attendez une seconde entre deux messages.', 'info', 1500); return; }
+  lastMessageTime = now;
 
   // Optimistic UI
-  const optimisticMsg = {
-    id: 'opt-' + Date.now(), match_id: matchId,
-    sender_id: currentProfile.id, content,
+  const bubble = appendMessageBubble({
+    id: 'opt-' + now, match_id: matchId, sender_id: currentProfile.id, content,
     created_at: new Date().toISOString(),
-  };
-  appendMessageBubble(optimisticMsg, true);
+  }, true);
   input.value = '';
   input.focus();
 
   isSending = true;
   if (sendBtn) sendBtn.disabled = true;
-
   const { error } = await sb.from('messages').insert({ match_id: matchId, sender_id: currentProfile.id, content });
-
   isSending = false;
   if (sendBtn) sendBtn.disabled = false;
 
   if (error) {
+    bubble?.remove();
+    // Le texte n'est pas perdu : on le remet dans le champ
+    if (input && !input.value) input.value = content;
     showToast('Erreur d\'envoi. Réessayez.', 'error');
-    await loadMessages(matchId);
   }
 }
 
@@ -2304,99 +2479,114 @@ function setupRealtimeMessages(matchId) {
   realtimeChannel = sb.channel(`msgs-${matchId}`)
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `match_id=eq.${matchId}` },
       payload => {
+        if (activeMatchId !== matchId) return;
         if (payload.new.sender_id !== currentProfile.id) {
           appendMessageBubble(payload.new, true);
-          showToast('Nouveau message !', 'info', 2000);
         }
       })
     .subscribe();
 }
 
+function teardownRealtime() {
+  realtimeChannels.forEach(ch => { try { sb.removeChannel(ch); } catch (_) {} });
+  realtimeChannels = [];
+  if (realtimeChannel) { try { sb.removeChannel(realtimeChannel); } catch (_) {} realtimeChannel = null; }
+}
+
+// Nouveau match reçu en temps réel : on affiche CE match (payload.new.id),
+// pas "le dernier de la liste" comme avant.
+async function onRealtimeMatch(payload) {
+  try {
+    const row = payload.new;
+    if (!currentProfile || !row?.id) return;
+    if (myMatches.find(m => m.match.id === row.id)) return;
+    const otherId = row.user1_id === currentProfile.id ? row.user2_id : row.user1_id;
+    const { data: profile } = await sb.from('profiles').select('*').eq('id', otherId).maybeSingle();
+    if (!profile) return;
+    await registerMatch(row, profile, { popup: true });
+  } catch (e) { console.warn('rt match:', e.message); }
+}
+
 function setupRealtimeGlobal() {
   if (!currentProfile) return;
+  // Pas de doublons de canaux si l'app est relancée (reconnexion, retour Stripe…)
+  teardownRealtime();
   const uid = currentProfile.id;
+  const track = ch => { realtimeChannels.push(ch); return ch; };
 
-  // ── 1. Nouveaux matchs (user2) ──
-  sb.channel('global-matches-u2')
-    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'matches',
-      filter: `user2_id=eq.${uid}` }, async (payload) => {
-        try {
-          if (!currentProfile) return;
-          // Ignore si on est l'initiateur (match déjà dans myMatches)
-          if (myMatches.find(m => m.match.id === payload.new?.id)) return;
-          const prev = myMatches.length;
-          await loadMatches();
-          const newest = myMatches[myMatches.length - 1];
-          if (myMatches.length > prev && newest?.profile) showMatchPopup(newest.profile);
-        } catch(e) { console.warn('rt match-u2:', e.message); }
-      }).subscribe();
+  // ── 1. Nouveaux matchs (je suis user1 ou user2) ──
+  track(sb.channel(`global-matches-u2-${uid}`)
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'matches', filter: `user2_id=eq.${uid}` }, onRealtimeMatch)
+    .subscribe());
+  track(sb.channel(`global-matches-u1-${uid}`)
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'matches', filter: `user1_id=eq.${uid}` }, onRealtimeMatch)
+    .subscribe());
 
-  // ── 2. Nouveaux matchs (user1) ──
-  sb.channel('global-matches-u1')
-    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'matches',
-      filter: `user1_id=eq.${uid}` }, async (payload) => {
-        try {
-          if (!currentProfile) return;
-          if (myMatches.find(m => m.match.id === payload.new?.id)) return;
-          const prev = myMatches.length;
-          await loadMatches();
-          const newest = myMatches[myMatches.length - 1];
-          if (myMatches.length > prev && newest?.profile) showMatchPopup(newest.profile);
-        } catch(e) { console.warn('rt match-u1:', e.message); }
-      }).subscribe();
+  // ── 2. Nouveaux likes reçus (insert ou "pass" transformé en like) ──
+  const onLike = async (payload) => {
+    try {
+      if (!currentProfile) return;
+      const action = payload.new?.action;
+      if (action !== 'like' && action !== 'super') return;
+      if (payload.eventType === 'UPDATE' && payload.old?.action && payload.old.action !== 'pass') return;
+      await loadLikesReceived();
+      showToast(action === 'super' ? '⭐ Quelqu\'un vous a super liké !' : '❤️ Quelqu\'un vous a liké !', 'info', 3000);
+    } catch(e) { console.warn('rt likes:', e.message); }
+  };
+  track(sb.channel(`global-likes-${uid}`)
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'swipes', filter: `swiped_id=eq.${uid}` }, onLike)
+    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'swipes', filter: `swiped_id=eq.${uid}` }, onLike)
+    .subscribe());
 
-  // ── 3. Nouveaux likes reçus ──
-  sb.channel('global-likes')
-    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'swipes',
-      filter: `swiped_id=eq.${uid}` }, async (payload) => {
-        try {
-          if (!currentProfile) return;
-          if (payload.new?.action === 'like' || payload.new?.action === 'super') {
-            await loadLikesReceived();
-            showToast('❤️ Quelqu\'un vous a liké !', 'info', 3000);
-          }
-        } catch(e) { console.warn('rt likes:', e.message); }
-      }).subscribe();
+  // ── 3. Accords : signature de l'autre partie, proposition de NCNDA ──
+  // Avant : chaque mise à jour d'un accord signé ouvrait de force le chat.
+  track(sb.channel(`global-agreements-${uid}`)
+    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'agreements' }, async (payload) => {
+      try {
+        if (!currentProfile) return;
+        const agr = payload.new;
+        if (!agr || (agr.entrepreneur_id !== uid && agr.investor_id !== uid)) return;
+        const fp = agreementFingerprint(agr);
+        const previous = agreementStates[agr.match_id];
+        if (previous === fp) return;
+        agreementStates[agr.match_id] = fp;
+        const matchData = myMatches.find(m => m.match.id === agr.match_id);
+        if (!matchData?.profile) return;
+        const { bothSigned } = agreementStatus(agr);
+        const prevBoth = previous ? previous.startsWith('true|true') : false;
+        const proposal = agr.terms?.proposal;
 
-  // ── 4. Signature NCNDA ──
-  sb.channel('global-agreements')
-    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'agreements' },
-      async (payload) => {
-        try {
-          if (!currentProfile) return;
-          const agr = payload.new;
-          if (!agr || (agr.entrepreneur_id !== uid && agr.investor_id !== uid)) return;
-          if (!agr.entrepreneur_signed || !agr.investor_signed) return;
-          const isE = agr.entrepreneur_id === uid;
-          const mySigned = isE ? agr.entrepreneur_signed : agr.investor_signed;
-          if (!mySigned) return;
-          const matchData = myMatches.find(m => m.match.id === agr.match_id);
-          if (!matchData?.profile) return;
-          showToast('✦ Les deux parties ont signé ! Chat débloqué.', 'success', 4000);
-          await openMatchChat(agr.match_id, matchData.profile.id);
-        } catch(e) { console.warn('rt agreements:', e.message); }
-      }).subscribe();
+        if (bothSigned && !prevBoth) {
+          showToast('✦ Accord signé par les deux parties ! La conversation est ouverte.', 'success', 4000);
+        } else if (proposal && proposal.proposed_by !== uid && (!previous || !previous.endsWith(proposal.id))) {
+          showToast(`✦ ${matchData.profile.name} propose de sceller un NCNDA.`, 'info', 5000);
+        } else if (agr.type === 'ncnda' && agr.agreement_hash && previous && !previous.includes(agr.agreement_hash)) {
+          showToast('✦ NCNDA scellé ! Le PDF a été envoyé par email.', 'success', 5000);
+        }
+        if (activeMatchId === agr.match_id) await openMatchChat(agr.match_id, matchData.profile.id);
+      } catch(e) { console.warn('rt agreements:', e.message); }
+    }).subscribe());
 
-  // ── 5. Messages globaux (notification hors chat) ──
-  sb.channel('global-messages')
-    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' },
-      async (payload) => {
-        try {
-          if (!currentProfile) return;
-          const msg = payload.new;
-          if (!msg || msg.sender_id === uid) return;
-          if (activeMatchId === msg.match_id) return; // déjà géré par setupRealtimeMessages
-          const matchData = myMatches.find(m => m.match.id === msg.match_id);
-          if (!matchData?.profile) return;
-          showToast(`💬 ${matchData.profile.name} vous a envoyé un message`, 'info', 4000);
-        } catch(e) { console.warn('rt messages:', e.message); }
-      }).subscribe();
+  // ── 4. Messages hors de la conversation ouverte → notification ──
+  track(sb.channel(`global-messages-${uid}`)
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, async (payload) => {
+      try {
+        if (!currentProfile) return;
+        const msg = payload.new;
+        if (!msg || msg.sender_id === uid) return;
+        if (activeMatchId === msg.match_id) return; // déjà affiché par setupRealtimeMessages
+        const matchData = myMatches.find(m => m.match.id === msg.match_id);
+        if (!matchData?.profile) return;
+        showToast(`💬 ${matchData.profile.name} vous a envoyé un message`, 'info', 4000);
+      } catch(e) { console.warn('rt messages:', e.message); }
+    }).subscribe());
 }
 
 // ═══════════════════════════════════════
 // MATCH POPUP
 // ═══════════════════════════════════════
-function showMatchPopup(profile) {
+function showMatchPopup(profile, matchId = null) {
+  popupMatchId = matchId || myMatches.find(m => m.profile?.id === profile.id)?.match.id || null;
   const score = computeCompatScore(currentProfile, profile);
   document.getElementById('popup-name').textContent = profile.name;
   document.getElementById('popup-their-av').textContent = profile.emoji || '💼';
@@ -2406,10 +2596,9 @@ function showMatchPopup(profile) {
 function closePopup() { document.getElementById('match-popup').classList.remove('show'); }
 function goToMessages() {
   closePopup();
-  if (myMatches.length) {
-    const last = myMatches[myMatches.length - 1];
-    openMatchChat(last.match.id, last.profile.id);
-  }
+  // Ouvre le match affiché dans la popup (avant : le dernier match de la liste)
+  const target = myMatches.find(m => m.match.id === popupMatchId) || myMatches[myMatches.length - 1];
+  if (target) openMatchChat(target.match.id, target.profile.id);
 }
 
 // ═══════════════════════════════════════
@@ -2429,7 +2618,10 @@ function showPremiumModal() {
 
 function closePremiumModal() { document.getElementById('premium-modal').classList.remove('show'); }
 
-// ── SEAL AGREEMENT ──
+// ── SCELLER UN NCNDA (montant + conditions) ──
+// Une partie propose, l'autre accepte : le montant sert au calcul de la
+// commission, il ne peut donc pas être fixé par une seule personne (avant :
+// une seule partie pouvait sceller et le serveur marquait les DEUX comme signataires).
 let sealMatchId = null;
 let sealOtherProfileId = null;
 
@@ -2445,49 +2637,61 @@ function closeSealModal() {
   document.getElementById('seal-modal').style.display = 'none';
 }
 
+async function callSealApi(payload) {
+  const res = await fetch('/api/seal-agreement', {
+    method: 'POST',
+    headers: await authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { res, data };
+}
+
 async function submitSealAgreement() {
-  const amount = document.getElementById('seal-amount').value.trim();
+  const amountEl = document.getElementById('seal-amount');
+  const amount = amountEl.value.trim();
   const conditions = document.getElementById('seal-conditions').value.trim();
   if (!amount) {
-    document.getElementById('seal-amount').style.borderColor = 'var(--red)';
-    setTimeout(() => document.getElementById('seal-amount').style.borderColor = '', 2000);
+    amountEl.style.borderColor = 'var(--red)';
+    setTimeout(() => amountEl.style.borderColor = '', 2000);
     return;
   }
+  if (!sealMatchId) return;
 
   const btn = document.getElementById('seal-btn');
   btn.disabled = true;
-  btn.textContent = 'Génération en cours…';
-
+  btn.textContent = 'Envoi de la proposition…';
   try {
-    const entrepreneurId = currentProfile.user_type === 'entrepreneur' ? currentProfile.id : sealOtherProfileId;
-    const investorId = currentProfile.user_type === 'investisseur' ? currentProfile.id : sealOtherProfileId;
-
-    const res = await fetch('/api/send-nda', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        matchId: sealMatchId,
-        entrepreneurId,
-        investorId,
-        type: 'ncnda',
-        terms: { amount, conditions }
-      })
-    });
-
-    const data = await res.json();
+    const { res, data } = await callSealApi({ matchId: sealMatchId, action: 'propose', amount, conditions });
     if (!res.ok) throw new Error(data.error || 'Erreur inconnue');
-
     closeSealModal();
-    showToast('✦ NCNDA généré et envoyé par email aux deux parties !', 'success', 6000);
-    // Recharge le chat pour débloquer la messagerie
-    if (sealMatchId && sealOtherProfileId) {
-      await openMatchChat(sealMatchId, sealOtherProfileId);
-    }
+    showToast('✦ Proposition envoyée ! Le NCNDA sera scellé dès que l\'autre partie l\'aura acceptée.', 'success', 6000);
+    if (sealOtherProfileId) await openMatchChat(sealMatchId, sealOtherProfileId);
   } catch(e) {
     showToast('Erreur : ' + e.message, 'error', 5000);
   } finally {
     btn.disabled = false;
-    btn.textContent = '✦ Sceller et envoyer le NCNDA';
+    btn.textContent = '✦ Proposer le NCNDA';
+  }
+}
+
+async function respondSeal(matchId, proposalId, action) {
+  if (action === 'accept' && !confirm('Signer le NCNDA à ces conditions ? Cette signature a valeur d\'engagement.')) return;
+  const acceptBtn = document.getElementById('seal-accept-btn');
+  if (acceptBtn && action === 'accept') { acceptBtn.disabled = true; acceptBtn.textContent = '⏳ Signature…'; }
+  try {
+    const { res, data } = await callSealApi({ matchId, action, proposalId });
+    if (!res.ok && !data.sealed) throw new Error(data.error || 'Erreur inconnue');
+    if (action === 'accept') {
+      showToast(data.error || '✦ NCNDA scellé ! PDF envoyé par email aux deux parties.', data.error ? 'info' : 'success', 6000);
+    } else {
+      showToast('Proposition retirée.', 'info');
+    }
+  } catch (e) {
+    showToast('Erreur : ' + e.message, 'error', 5000);
+  } finally {
+    const m = myMatches.find(x => x.match.id === matchId);
+    if (m && activeMatchId === matchId) await openMatchChat(matchId, m.profile.id);
   }
 }
 
@@ -2507,17 +2711,15 @@ async function startCheckout() {
   btn.textContent = 'Redirection…';
 
   try {
+    // L'identité est prise dans le jeton côté serveur (avant : userId et email
+    // étaient envoyés dans le body, donc falsifiables).
     const res = await fetch('/api/create-checkout', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        plan: selectedPlan,
-        userId: currentUser.id,
-        userEmail: currentUser.email,
-      }),
+      headers: await authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ plan: selectedPlan }),
     });
-    const data = await res.json();
-    if (data.url) {
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.url) {
       window.location.href = data.url; // Redirige vers Stripe Checkout
     } else {
       throw new Error(data.error || 'Erreur inconnue');
@@ -2529,36 +2731,50 @@ async function startCheckout() {
   }
 }
 
-// Gère le retour depuis Stripe (success ou cancel)
+// Retour depuis Stripe. Retourne true si un message a été affiché.
+// Les paramètres sont retirés de l'URL AVANT tout traitement : un
+// rechargement ne rejoue pas le retour (et plus de boucle infinie).
 async function handleStripeReturn() {
   const params = new URLSearchParams(window.location.search);
   const payment = params.get('payment');
-  if (payment === 'success') {
-    // Vérifie is_premium en base avant d'afficher le toast
-    if (currentUser) {
-      await loadProfile();
-      if (currentProfile?.is_premium) {
-        activatePremiumUI();
-        showToast('🎉 Paiement réussi ! Votre compte Premium est activé.', 'success', 6000);
-      }
-    }
-    window.history.replaceState({}, '', window.location.pathname);
-  } else if (payment === 'cancelled') {
-    showToast('Paiement annulé.', 'info');
-    window.history.replaceState({}, '', window.location.pathname);
+  if (!payment) return false;
+  window.history.replaceState({}, '', window.location.pathname);
+
+  if (payment === 'cancelled') { showToast('Paiement annulé.', 'info'); return true; }
+  if (payment !== 'success' || !currentProfile) return false;
+
+  if (isPremium) {
+    showToast('🎉 Paiement réussi ! Votre compte Premium est activé.', 'success', 6000);
+    return true;
   }
+  showToast('Paiement reçu — activation du Premium en cours…', 'info', 4000);
+  // Le webhook Stripe peut arriver quelques secondes après la redirection
+  for (let attempt = 0; attempt < 10; attempt++) {
+    await new Promise(r => setTimeout(r, attempt === 0 ? 1000 : 2000));
+    if (!currentProfile) return true;
+    const { data } = await sb.from('profiles').select('is_premium, premium_plan').eq('id', currentProfile.id).maybeSingle();
+    if (data?.is_premium) {
+      currentProfile = { ...currentProfile, ...data };
+      activatePremiumUI({ silent: true });
+      showToast('🎉 Paiement réussi ! Votre compte Premium est activé — swipes illimités.', 'success', 6000);
+      return true;
+    }
+  }
+  showToast('Paiement reçu. L\'activation prend plus de temps que prévu : rechargez la page dans une minute.', 'info', 8000);
+  return true;
 }
 
 // Active le mode Premium dans l'UI
-function activatePremiumUI() {
+function activatePremiumUI({ silent = false } = {}) {
+  const wasPremium = isPremium;
   isPremium = true;
   loadSwipeCount(); // Recalcule avec isPremium = true
-  // Badge premium dans la sidebar
   const typeEl = document.getElementById('sb-type');
   if (typeEl && !typeEl.textContent.includes('⚡')) {
     typeEl.textContent = typeEl.textContent + ' ⚡ Premium';
   }
-  showToast('✦ Mode Premium activé — swipes illimités !', 'success', 5000);
+  if (!wasPremium) loadLikesReceived(); // tous les likes reçus deviennent visibles
+  if (!silent && !wasPremium) showToast('✦ Mode Premium activé — swipes illimités !', 'success', 5000);
 }
 
 // ═══════════════════════════════════════
@@ -2569,7 +2785,7 @@ function buildProfilePage() {
   const isE = p.user_type === 'entrepreneur';
   document.getElementById('ph-avatar').textContent = p.emoji || (isE?'🚀':'💼');
   document.getElementById('ph-name').textContent = p.name;
-  document.getElementById('ph-role').textContent = isE ? `Entrepreneur · ${p.location}` : `${p.investor_type} · ${p.location}`;
+  document.getElementById('ph-role').textContent = [isE ? 'Entrepreneur' : (p.investor_type || 'Investisseur'), p.location].filter(Boolean).join(' · ');
   document.getElementById('ph-tags').innerHTML = (p.tags||[]).map(t=>`<span class="card-tag">${escapeHtml(t)}</span>`).join('');
   document.getElementById('ph-grid').innerHTML = isE ? `
     <div class="profile-info-block"><h4>💰 Montant recherché</h4><p>${escapeHtml(p.amount||'—')}</p></div>
@@ -2579,12 +2795,14 @@ function buildProfilePage() {
     <div class="profile-info-block"><h4>💰 Ticket</h4><p>${escapeHtml(p.ticket_min||'—')} – ${escapeHtml(p.ticket_max||'—')}</p></div>
     <div class="profile-info-block"><h4>📍 Localisation</h4><p>${escapeHtml(p.location||'—')}</p></div>
     <div class="profile-info-block"><h4>🏛️ Type</h4><p>${escapeHtml(p.investor_type||'—')}</p></div>
-    <div class="profile-info-block"><h4>✉️ Email</h4><p style="font-size:13px">${escapeHtml(currentUser.email)}</p></div>`;
-  // Pitch/bio complet
+    <div class="profile-info-block"><h4>✉️ Email</h4><p style="font-size:13px">${escapeHtml(currentUser?.email || '')}</p></div>`;
+  // Pitch / bio : un seul bloc, remplacé à chaque appel (avant : un bloc de
+  // plus était ajouté après chaque enregistrement du profil).
   const pitchText = isE ? (p.pitch||'') : (p.bio||'');
   const gridEl = document.getElementById('ph-grid');
+  document.getElementById('ph-pitch')?.remove();
   if (pitchText) {
-    gridEl.insertAdjacentHTML('afterend', `<div class="profile-info-block" style="grid-column:1/-1;margin-top:0"><h4>${isE?'🎤 Pitch':'👤 Bio'}</h4><p style="font-size:14px;font-weight:400;line-height:1.6;color:var(--white)">${escapeHtml(pitchText)}</p></div>`);
+    gridEl.insertAdjacentHTML('afterend', `<div id="ph-pitch" class="profile-info-block" style="grid-column:1/-1;margin-top:0"><h4>${isE?'🎤 Pitch':'👤 Bio'}</h4><p style="font-size:14px;font-weight:400;line-height:1.6;color:var(--white);white-space:pre-wrap">${escapeHtml(pitchText)}</p></div>`);
   }
 }
 
@@ -2631,19 +2849,19 @@ function applyFilters() {
   const resetBtn = document.getElementById('filter-reset-btn');
   if (resetBtn) resetBtn.classList.toggle('visible', !!hasFilter);
 
-  // Filtre les profils
-  const parseTicketVal = (str) => {
-    if (!str) return null;
-    const s = str.toLowerCase().replace(/\s/g,'');
-    if (s.includes('1m€+') || s.includes('1m+')) return 2000;
-    if (s.includes('500k')) return 750;
-    if (s.includes('250k')) return 375;
-    if (s.includes('150k') || s.includes('200k')) return 200;
-    if (s.includes('100k')) return 125;
-    if (s.includes('50k')) return 75;
-    if (s.includes('25k')) return 37;
-    if (s.includes('20k') || s.includes('10k')) return 15;
-    return 50;
+  // Filtre les profils. Les fourchettes de montant sont comparées en euros
+  // (avant : des valeurs arbitraires, "250k €" valait 375 et "500k – 1M €" 750).
+  const TICKET_BUCKETS = {
+    small:  [0, 50000],
+    mid:    [50000, 200000],
+    large:  [200000, 1000000],
+    xlarge: [1000000, Infinity],
+  };
+  const profileAmountRange = (p) => {
+    if (p.user_type === 'entrepreneur') return parseAmountRange(p.amount);
+    const min = parseAmountRange(p.ticket_min), max = parseAmountRange(p.ticket_max);
+    if (!min && !max) return null;
+    return { min: (min || max).min, max: (max || min).max };
   };
 
   discoverProfiles = allDiscoverProfiles.filter(p => {
@@ -2657,14 +2875,11 @@ function applyFilters() {
     if (stage && p.user_type === 'entrepreneur') {
       if ((p.stage || '') !== stage) return false;
     }
-    // Filtre ticket
-    if (ticket) {
-      const amount = p.user_type === 'entrepreneur' ? p.amount : (p.ticket_max || p.ticket_min);
-      const val = parseTicketVal(amount);
-      if (ticket === 'small'  && !(val < 75))             return false;
-      if (ticket === 'mid'    && !(val >= 75 && val < 250))  return false;
-      if (ticket === 'large'  && !(val >= 250 && val < 1500)) return false;
-      if (ticket === 'xlarge' && !(val >= 1500))           return false;
+    // Filtre ticket : la fourchette du profil doit croiser celle du filtre
+    if (ticket && TICKET_BUCKETS[ticket]) {
+      const range = profileAmountRange(p);
+      const [lo, hi] = TICKET_BUCKETS[ticket];
+      if (!range || !(range.min < hi && range.max >= lo)) return false;
     }
     return true;
   });
@@ -2698,10 +2913,10 @@ function resetFilters() {
 function showProfileDetail(profile) {
   detailCardProfile = profile;
   const isInv = profile.user_type === 'investisseur';
-  const ticket = isInv ? `${profile.ticket_min} – ${profile.ticket_max}` : profile.amount;
-  const role   = isInv ? `${profile.investor_type} · ${profile.location}` : `Entrepreneur · ${profile.location}`;
+  const ticket = isInv ? `${profile.ticket_min || '?'} – ${profile.ticket_max || '?'}` : profile.amount;
+  const role   = [isInv ? (profile.investor_type || 'Investisseur') : 'Entrepreneur', profile.location].filter(Boolean).join(' · ');
   const bio    = profile.bio || profile.pitch || '';
-  const score  = profile.compatScore || 70;
+  const score  = profile.compatScore ?? computeCompatScore(currentProfile, profile);
   const scoreClass = getCompatColor(score);
   const tags   = (profile.tags || []);
 
@@ -2851,23 +3066,23 @@ async function saveProfileEdit() {
   if (isE) {
     profileData = {
       id: p.id,
-      name: escapeHtml(document.getElementById('ep-name').value.trim() || p.name),
+      name: (document.getElementById('ep-name').value.trim() || p.name).slice(0, 80),
       sector: document.getElementById('ep-sector').value || p.sector,
       amount: document.getElementById('ep-amount').value,
       stage: document.getElementById('ep-stage').value,
-      location: document.getElementById('ep-location').value.trim() || p.location,
-      pitch: document.getElementById('ep-pitch').value.trim(),
+      location: (document.getElementById('ep-location').value.trim() || p.location).slice(0, 120),
+      pitch: document.getElementById('ep-pitch').value.trim().slice(0, 2000),
       tags: [...new Set([document.getElementById('ep-sector').value, ...selectedTags].filter(Boolean))],
     };
   } else {
     profileData = {
       id: p.id,
-      name: escapeHtml(document.getElementById('ep-name').value.trim() || p.name),
+      name: (document.getElementById('ep-name').value.trim() || p.name).slice(0, 80),
       investor_type: document.getElementById('ep-investor-type').value,
       ticket_min: document.getElementById('ep-ticket-min').value,
       ticket_max: document.getElementById('ep-ticket-max').value,
-      location: document.getElementById('ep-location').value.trim() || p.location,
-      bio: document.getElementById('ep-bio').value.trim(),
+      location: (document.getElementById('ep-location').value.trim() || p.location).slice(0, 120),
+      bio: document.getElementById('ep-bio').value.trim().slice(0, 2000),
       tags: selectedTags,
     };
   }
@@ -2881,11 +3096,15 @@ async function saveProfileEdit() {
     return;
   }
 
-  currentProfile = data;
+  currentProfile = normalizeProfile(data);
   closeProfileEdit();
   buildProfilePage();
   // Mettre à jour la sidebar
-  document.getElementById('sb-name').textContent = data.name;
+  document.getElementById('sb-name').textContent = currentProfile.name;
+  // Les scores de compatibilité dépendent du profil : on les recalcule
+  allDiscoverProfiles = allDiscoverProfiles.map(x => ({ ...x, compatScore: computeCompatScore(currentProfile, x) }));
+  myMatches = myMatches.map(m => ({ ...m, compatScore: computeCompatScore(currentProfile, m.profile) }));
+  buildMatchesGrid();
   showToast('✅ Profil mis à jour avec succès !', 'success');
 }
 
@@ -2939,15 +3158,21 @@ function obClose() {
 let isAdmin = false;
 let adminCache = null;
 
-const ADMIN_EMAIL = 'gibran.zeidan20@gmail.com';
-
+// L'adresse admin n'est plus écrite dans la page (elle était visible par tous
+// dans le code source) : le serveur compare l'email du jeton à ADMIN_EMAIL.
 async function checkAdminAccess() {
-  // Vérification directe sur l'email — immédiate et fiable
-  if (currentUser?.email === ADMIN_EMAIL) {
-    isAdmin = true;
-    const navBtn = document.getElementById('nav-admin');
-    if (navBtn) navBtn.style.display = '';
-  }
+  isAdmin = false;
+  const navBtn = document.getElementById('nav-admin');
+  if (navBtn) navBtn.style.display = 'none';
+  try {
+    const res = await fetch('/api/admin-data?check=1', { headers: await authHeaders() });
+    if (!res.ok) return;
+    const { admin } = await res.json();
+    if (admin === true) {
+      isAdmin = true;
+      if (navBtn) navBtn.style.display = '';
+    }
+  } catch (_) { /* pas d'onglet admin si la vérification échoue */ }
 }
 
 async function loadAdminDashboard(forceRefresh = false) {
