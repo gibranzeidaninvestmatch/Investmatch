@@ -13,6 +13,7 @@
 <link rel="apple-touch-icon" href="/icon.svg"/>
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;900&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet"/>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script src="/amounts.js"></script>
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -187,6 +188,13 @@ select.fi option{background:var(--navy-mid)}
 .match-time{font-size:11px;color:rgba(138,155,181,0.5)}
 .msg-btn{padding:6px 16px;border-radius:100px;background:var(--gold-dim);color:var(--gold);border:1px solid rgba(201,168,76,0.2);font-size:12px;font-weight:600;cursor:pointer;transition:all .2s;font-family:'DM Sans',sans-serif;}
 .msg-btn:hover{background:var(--gold);color:var(--navy)}
+.deal-btn{display:block;width:100%;padding:9px 12px;border-radius:8px;background:rgba(201,168,76,0.08);color:var(--gold);border:1px solid rgba(201,168,76,0.3);font-size:12px;font-weight:600;cursor:pointer;text-align:left;font-family:'DM Sans',sans-serif;overflow-wrap:anywhere;}
+.deal-btn:hover{background:rgba(201,168,76,0.18)}
+.deal-btn.todo{background:var(--gold);color:var(--navy);}
+.deal-btn.done{background:rgba(46,213,115,0.08);border-color:rgba(46,213,115,0.3);color:#2ed573;}
+.deal-btn:focus-visible{outline:2px solid var(--gold);outline-offset:2px;}
+.deal-summary{margin:12px 16px 0;padding:12px 16px;background:rgba(46,213,115,0.06);border:1px solid rgba(46,213,115,0.25);border-radius:12px;font-size:13px;color:var(--gray);line-height:1.6;overflow-wrap:anywhere;}
+.deal-summary strong{color:var(--white)}
 
 /* ── MESSAGES ── */
 #page-messages{display:none}
@@ -810,13 +818,14 @@ select.fi option{background:var(--navy-mid)}
 <!-- ── SEAL MODAL ── -->
 <div id="seal-modal" style="display:none;position:fixed;inset:0;z-index:700;background:rgba(11,22,40,0.95);backdrop-filter:blur(10px);align-items:center;justify-content:center;padding:24px;">
   <div style="background:var(--navy-card);border:1px solid rgba(201,168,76,0.25);border-radius:20px;padding:36px;max-width:480px;width:100%;">
-    <h2 style="font-family:'Playfair Display',serif;color:var(--white);margin-bottom:6px;">✦ Sceller l'accord</h2>
-    <p style="color:var(--gray);font-size:13px;margin-bottom:24px;">Proposez les termes de l'investissement. Dès que l'autre partie les accepte, le NCNDA complet est signé et envoyé par email (PDF) aux deux parties.</p>
+    <h2 style="font-family:'Playfair Display',serif;color:var(--white);margin-bottom:6px;">💰 Déclarer le montant investi</h2>
+    <p style="color:var(--gray);font-size:13px;margin-bottom:24px;">Indiquez le montant convenu. Dès que l'autre partie l'accepte, il est enregistré, le NCNDA complet est signé et envoyé par email (PDF) aux deux parties.</p>
 
     <div style="display:flex;flex-direction:column;gap:14px;">
       <div>
         <label style="font-size:11px;font-weight:600;color:var(--gold);letter-spacing:1px;text-transform:uppercase;display:block;margin-bottom:6px;">Montant de l'investissement</label>
-        <input id="seal-amount" class="fi" type="text" maxlength="100" placeholder="ex: 150 000 € ou 1,5 M€" style="width:100%;"/>
+        <input id="seal-amount" class="fi" type="text" maxlength="100" placeholder="ex: 150 000 € ou 1,5 M€" style="width:100%;" aria-describedby="seal-quote" oninput="updateSealQuote()"/>
+        <div id="seal-quote" role="status" style="font-size:12px;color:var(--gray);margin-top:8px;line-height:1.5;"></div>
       </div>
       <div>
         <label style="font-size:11px;font-weight:600;color:var(--gold);letter-spacing:1px;text-transform:uppercase;display:block;margin-bottom:6px;">Conditions particulières (optionnel)</label>
@@ -824,13 +833,13 @@ select.fi option{background:var(--navy-mid)}
       </div>
       <div style="background:rgba(201,168,76,0.06);border:1px solid rgba(201,168,76,0.2);border-radius:8px;padding:14px;">
         <p style="font-size:12px;color:var(--gray);margin:0;line-height:1.6;">
-          ⚠️ En proposant puis en acceptant ce NCNDA, les deux parties acceptent les clauses de <strong style="color:var(--white)">confidentialité</strong>, de <strong style="color:var(--white)">non-contournement</strong> et reconnaissent la <strong style="color:var(--white)">commission InvestMatch (1–3%)</strong> sur tout montant investi dans les 5 ans.
+          ⚠️ En proposant puis en acceptant ce NCNDA, les deux parties acceptent les clauses de <strong style="color:var(--white)">confidentialité</strong>, de <strong style="color:var(--white)">non-contournement</strong> et reconnaissent la <strong style="color:var(--white)">commission InvestMatch (1–3%)</strong> sur tout montant investi dans les 5 ans. Aucun paiement n'est déclenché ici.
         </p>
       </div>
     </div>
 
     <button id="seal-btn" onclick="submitSealAgreement()" style="width:100%;margin-top:20px;padding:14px;background:var(--gold);color:var(--navy);border:none;border-radius:8px;font-family:'DM Sans',sans-serif;font-size:15px;font-weight:700;cursor:pointer;">
-      ✦ Proposer le NCNDA
+      Envoyer pour accord
     </button>
     <button onclick="closeSealModal()" style="background:transparent;border:none;color:var(--gray);font-size:13px;cursor:pointer;font-family:'DM Sans',sans-serif;margin-top:10px;width:100%;">Annuler</button>
   </div>
@@ -1979,10 +1988,21 @@ async function loadMatches() {
     const { data: profiles } = await sb.from('profiles').select('*').in('id', otherIds);
     const profileMap = {};
     (profiles || []).forEach(p => { profileMap[p.id] = normalizeProfile(p); });
+    // Accord de chaque match : montant déclaré ou à déclarer, affiché sur la carte
+    const { data: agreements, error: agrErr } = await sb.from('agreements')
+      .select('match_id, ' + AGREEMENT_FIELDS).in('match_id', rows.map(m => m.id));
+    if (agrErr) console.warn('loadMatches agreements:', agrErr.message);
+    const agreementMap = {};
+    (agreements || []).forEach(a => {
+      agreementMap[a.match_id] = a;
+      // État de départ : sans lui, une proposition reçue avant d'avoir ouvert la
+      // conversation était annoncée comme « Accord signé par les deux parties ».
+      agreementStates[a.match_id] = agreementFingerprint(a);
+    });
     myMatches = rows.map(m => {
       const otherId = m.user1_id === currentProfile.id ? m.user2_id : m.user1_id;
       const profile = profileMap[otherId];
-      return { match: m, profile, compatScore: profile ? computeCompatScore(currentProfile, profile) : 0 };
+      return { match: m, profile, agreement: agreementMap[m.id] || null, compatScore: profile ? computeCompatScore(currentProfile, profile) : 0 };
     }).filter(m => m.profile);
   }
   updateMatchBadge();
@@ -2112,7 +2132,7 @@ async function openLikeChat(swiperId) {
 function buildMatchesGrid() {
   const grid = document.getElementById('matches-grid');
   if (!myMatches.length) { grid.innerHTML = '<div class="empty-state"><div class="icon">✦</div><h3>Pas encore de matchs</h3><p>Continuez à swiper !</p></div>'; return; }
-  grid.innerHTML = myMatches.map(({ match, profile, compatScore }) => {
+  grid.innerHTML = myMatches.map(({ match, profile, compatScore, agreement }) => {
     const score = compatScore ?? computeCompatScore(currentProfile, profile);
     const role = [profile.user_type === 'investisseur' ? (profile.investor_type || 'Investisseur') : 'Entrepreneur', profile.location].filter(Boolean).join(' · ');
     return `
@@ -2121,6 +2141,7 @@ function buildMatchesGrid() {
       <div class="match-name">${escapeHtml(profile.name)}</div>
       <div class="match-role">${escapeHtml(role)}</div>
       <div class="match-compat">Compatibilité ${score}% ✦</div>
+      ${renderDealButton(agreement, match.id, profile.id)}
       <div class="match-footer">
         <span class="match-time">${match.created_at ? 'Match du ' + new Date(match.created_at).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' }) : 'Match récent'}</span>
         <button class="msg-btn">Message →</button>
@@ -2143,6 +2164,58 @@ function buildConversationsList() {
         <div class="convo-last">${profile.user_type==='investisseur'?escapeHtml(profile.investor_type || 'Investisseur'):'Entrepreneur'}</div>
       </div>
     </div>`).join('');
+}
+
+// ── MONTANT INVESTI ──
+// État de la déclaration du montant pour un accord :
+//   null      accord pas encore signé des deux côtés : rien à déclarer
+//   'todo'    aucun montant    · 'sent'     ma proposition attend l'autre partie
+//   'received' à moi d'accepter · 'declared' montant accepté par les deux parties
+function dealState(agreement) {
+  if (!agreement || !agreementStatus(agreement).bothSigned) return null;
+  const proposal = agreement.terms?.proposal;
+  if (proposal) return proposal.proposed_by === currentProfile.id ? 'sent' : 'received';
+  return agreement.terms?.amount ? 'declared' : 'todo';
+}
+
+function dealAmount(terms) {
+  const quote = IMAmounts.termsQuote(terms);
+  return quote ? IMAmounts.formatEUR(quote.amount_eur) : String(terms?.amount || '');
+}
+
+function commissionLabel(terms) {
+  const quote = IMAmounts.termsQuote(terms);
+  return quote ? `${IMAmounts.formatEUR(quote.commission_eur)} (${quote.commission_rate * 100} %)` : 'à calculer';
+}
+
+// Accès au montant depuis la carte d'un match
+function renderDealButton(agreement, matchId, profileId) {
+  const state = dealState(agreement);
+  if (!state) return '';
+  const terms = agreement.terms || {};
+  const label = {
+    todo: '💰 Déclarer le montant investi',
+    sent: `⏳ ${escapeHtml(dealAmount(terms.proposal))} · en attente d'accord`,
+    received: `✍️ ${escapeHtml(dealAmount(terms.proposal))} · à valider`,
+    declared: `✅ Montant investi : ${escapeHtml(dealAmount(terms))}`,
+  }[state];
+  const cls = { todo: '', sent: '', received: 'todo', declared: 'done' }[state];
+  return `<button class="deal-btn ${cls}" onclick="event.stopPropagation();openDeal('${matchId}','${profileId}')">${label}</button>`;
+}
+
+// Ouvre la conversation, puis la fenêtre de saisie s'il n'y a pas encore de montant
+async function openDeal(matchId, profileId) {
+  await openMatchChat(matchId, profileId);
+  if (activeMatchId !== matchId) return;
+  if (dealState(myMatches.find(m => m.match.id === matchId)?.agreement) === 'todo') openSealModal(matchId, profileId);
+}
+
+// Garde la carte du match à jour quand son accord change
+function cacheAgreement(matchId, agreement) {
+  const entry = myMatches.find(m => m.match.id === matchId);
+  if (!entry) return;
+  entry.agreement = { ...entry.agreement, ...agreement }; // le temps réel peut omettre des colonnes inchangées
+  buildMatchesGrid();
 }
 
 const AGREEMENT_FIELDS = 'id, type, terms, signed_at, agreement_hash, entrepreneur_id, investor_id, entrepreneur_signed, investor_signed';
@@ -2213,6 +2286,7 @@ async function openMatchChat(matchId, profileId) {
     return;
   }
   agreementStates[matchId] = agreementFingerprint(agreement);
+  cacheAgreement(matchId, agreement);
   const { mySigned, otherSigned } = agreementStatus(agreement);
 
   if (!mySigned) {
@@ -2283,7 +2357,8 @@ async function openMatchChat(matchId, profileId) {
     ? new Date(agreement.signed_at).toLocaleDateString('fr-FR', { day:'2-digit', month:'short', year:'numeric' })
     : '';
   const contractLabel = agreement.type === 'ncnda' ? 'NCNDA complet' : 'NDA';
-  const sealLabel = agreement.type === 'ncnda' ? '✦ Modifier les termes' : '✦ Sceller l\'accord';
+  // Proposition reçue : il faut d'abord y répondre (boutons du bandeau)
+  const sealLabel = { todo: '💰 Déclarer le montant investi', sent: '💰 Modifier ma proposition', declared: '💰 Modifier le montant' }[dealState(agreement)];
 
   area.innerHTML = headerHTML + `
     <div id="seal-banner">${renderSealBanner(agreement, p, matchId)}</div>
@@ -2295,10 +2370,10 @@ async function openMatchChat(matchId, profileId) {
             ✅ ${contractLabel} signé${signedDate ? ' · ' + signedDate : ''}
           </span>
         </div>
-        <div style="display:flex;gap:8px;">
-          <button onclick="openSealModal('${matchId}','${p.id}')" id="seal-open-btn" style="flex-shrink:0;padding:7px 14px;background:rgba(201,168,76,0.08);border:1px solid rgba(201,168,76,0.3);border-radius:8px;color:var(--gold);font-family:'DM Sans',sans-serif;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${sealLabel ? `<button onclick="openSealModal('${matchId}','${p.id}')" id="seal-open-btn" style="flex-shrink:0;padding:7px 14px;background:rgba(201,168,76,0.08);border:1px solid rgba(201,168,76,0.3);border-radius:8px;color:var(--gold);font-family:'DM Sans',sans-serif;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;">
             ${sealLabel}
-          </button>
+          </button>` : ''}
           <button onclick="downloadNDA('${matchId}')" id="dl-nda-btn" style="flex-shrink:0;padding:7px 14px;background:rgba(201,168,76,0.08);border:1px solid rgba(201,168,76,0.3);border-radius:8px;color:var(--gold);font-family:'DM Sans',sans-serif;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;transition:all .2s;" onmouseover="this.style.background='rgba(201,168,76,0.15)'" onmouseout="this.style.background='rgba(201,168,76,0.08)'">
             📄 Télécharger le contrat
           </button>
@@ -2316,20 +2391,32 @@ async function openMatchChat(matchId, profileId) {
   setTimeout(() => document.getElementById('chat-input')?.focus(), 100);
 }
 
-// Bandeau de la proposition de NCNDA (montant + conditions) en attente
+// Montant accepté par les deux parties et sa commission
+function renderDealSummary(agreement) {
+  const terms = agreement.terms || {};
+  if (!terms.amount) return '';
+  const date = terms.accepted_at || agreement.signed_at;
+  return `<div class="deal-summary" id="deal-summary">✅ Montant investi déclaré : <strong>${escapeHtml(dealAmount(terms))}</strong>${date ? ` · le ${new Date(date).toLocaleDateString('fr-FR')}` : ''}
+    <br>Commission InvestMatch estimée : <strong>${escapeHtml(commissionLabel(terms))}</strong>${terms.conditions ? `<br>Conditions : ${escapeHtml(terms.conditions)}` : ''}</div>`;
+}
+
+// Bandeau : montant déclaré, puis proposition (montant + conditions) en attente
 function renderSealBanner(agreement, otherProfile, matchId) {
-  const proposal = agreement.terms?.proposal;
+  return renderDealSummary(agreement) + renderProposal(agreement.terms?.proposal, otherProfile, matchId);
+}
+
+function renderProposal(proposal, otherProfile, matchId) {
   if (!proposal) return '';
   const mine = proposal.proposed_by === currentProfile.id;
   const box = 'margin:12px 16px 0;padding:14px 16px;background:rgba(201,168,76,0.08);border:1px solid rgba(201,168,76,0.3);border-radius:12px;font-size:13px;color:var(--gray);line-height:1.6;';
   const btn = 'padding:8px 14px;border-radius:8px;font-family:\'DM Sans\',sans-serif;font-size:12px;font-weight:700;cursor:pointer;';
-  const details = `<div style="margin:6px 0 10px;color:var(--white);">💰 Montant : <strong>${escapeHtml(proposal.amount)}</strong>${proposal.conditions ? `<br>📋 Conditions : ${escapeHtml(proposal.conditions)}` : ''}</div>`;
+  const details = `<div style="margin:6px 0 10px;color:var(--white);">💰 Montant : <strong>${escapeHtml(dealAmount(proposal))}</strong><br>Commission InvestMatch estimée : <strong>${escapeHtml(commissionLabel(proposal))}</strong>${proposal.conditions ? `<br>📋 Conditions : ${escapeHtml(proposal.conditions)}` : ''}</div>`;
   if (mine) {
-    return `<div style="${box}">⏳ <strong style="color:var(--gold)">Proposition de NCNDA envoyée</strong> — en attente de l'accord de ${escapeHtml(otherProfile.name)}.${details}
+    return `<div style="${box}">⏳ <strong style="color:var(--gold)">Montant proposé</strong> — en attente de l'accord de ${escapeHtml(otherProfile.name)}.${details}
       <button style="${btn}background:transparent;border:1px solid rgba(224,92,106,0.5);color:#F09090;" onclick="respondSeal('${matchId}','${proposal.id}','decline')">Retirer la proposition</button></div>`;
   }
-  return `<div style="${box}">✦ <strong style="color:var(--gold)">${escapeHtml(otherProfile.name)} propose de sceller un NCNDA complet</strong>${details}
-    <div style="font-size:11px;margin-bottom:10px;">En acceptant, vous signez le NCNDA à ces conditions (commission InvestMatch calculée sur ce montant). Le PDF est envoyé par email aux deux parties.</div>
+  return `<div style="${box}">✦ <strong style="color:var(--gold)">${escapeHtml(otherProfile.name)} déclare un montant investi</strong>${details}
+    <div style="font-size:11px;margin-bottom:10px;">En acceptant, vous confirmez ce montant et signez le NCNDA à ces conditions. Aucun paiement n'est déclenché. Le PDF est envoyé par email aux deux parties.</div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
       <button id="seal-accept-btn" style="${btn}background:var(--gold);border:none;color:var(--navy);" onclick="respondSeal('${matchId}','${proposal.id}','accept')">✍️ Accepter et signer</button>
       <button style="${btn}background:transparent;border:1px solid rgba(224,92,106,0.5);color:#F09090;" onclick="respondSeal('${matchId}','${proposal.id}','decline')">Refuser</button>
@@ -2565,6 +2652,7 @@ function setupRealtimeGlobal() {
         agreementStates[agr.match_id] = fp;
         const matchData = myMatches.find(m => m.match.id === agr.match_id);
         if (!matchData?.profile) return;
+        cacheAgreement(agr.match_id, agr);
         const { bothSigned } = agreementStatus(agr);
         const prevBoth = previous ? previous.startsWith('true|true') : false;
         const proposal = agr.terms?.proposal;
@@ -2572,9 +2660,9 @@ function setupRealtimeGlobal() {
         if (bothSigned && !prevBoth) {
           showToast('✦ Accord signé par les deux parties ! La conversation est ouverte.', 'success', 4000);
         } else if (proposal && proposal.proposed_by !== uid && (!previous || !previous.endsWith(proposal.id))) {
-          showToast(`✦ ${matchData.profile.name} propose de sceller un NCNDA.`, 'info', 5000);
-        } else if (agr.type === 'ncnda' && agr.agreement_hash && previous && !previous.includes(agr.agreement_hash)) {
-          showToast('✦ NCNDA scellé ! Le PDF a été envoyé par email.', 'success', 5000);
+          showToast(`✦ ${matchData.profile.name} déclare un montant investi : ${dealAmount(proposal)}. À vous de valider.`, 'info', 5000);
+        } else if (agr.type === 'ncnda' && agr.terms?.accepted_by !== uid && agr.agreement_hash && previous && !previous.includes(agr.agreement_hash)) {
+          showToast('✦ Montant accepté et NCNDA scellé ! Le PDF a été envoyé par email.', 'success', 5000);
         }
         if (activeMatchId === agr.match_id) await openMatchChat(agr.match_id, matchData.profile.id);
       } catch(e) { console.warn('rt agreements:', e.message); }
@@ -2631,7 +2719,7 @@ function showPremiumModal() {
 
 function closePremiumModal() { document.getElementById('premium-modal').classList.remove('show'); }
 
-// ── SCELLER UN NCNDA (montant + conditions) ──
+// ── DÉCLARER LE MONTANT INVESTI (et sceller le NCNDA) ──
 // Une partie propose, l'autre accepte : le montant sert au calcul de la
 // commission, il ne peut donc pas être fixé par une seule personne (avant :
 // une seule partie pouvait sceller et le serveur marquait les DEUX comme signataires).
@@ -2641,9 +2729,26 @@ let sealOtherProfileId = null;
 function openSealModal(matchId, otherProfileId) {
   sealMatchId = matchId;
   sealOtherProfileId = otherProfileId;
-  document.getElementById('seal-amount').value = '';
-  document.getElementById('seal-conditions').value = '';
+  // Modification : on repart de la proposition en attente, sinon du montant déclaré
+  const terms = myMatches.find(m => m.match.id === matchId)?.agreement?.terms;
+  const current = terms?.proposal || terms || {};
+  document.getElementById('seal-amount').value = current.amount || '';
+  document.getElementById('seal-conditions').value = current.conditions || '';
+  updateSealQuote();
   document.getElementById('seal-modal').style.display = 'flex';
+  document.getElementById('seal-amount').focus();
+}
+
+// Aperçu : ce que l'app a compris du montant, et la commission correspondante.
+// Le serveur refait le calcul avec le même code (amounts.js).
+function updateSealQuote() {
+  const input = document.getElementById('seal-amount').value.trim();
+  const quote = IMAmounts.quoteDeclaredAmount(input);
+  const el = document.getElementById('seal-quote');
+  if (!input) el.textContent = 'Commission : 3 % jusqu\'à 500 000 €, 2 % jusqu\'à 2 000 000 €, 1 % au-delà.';
+  else if (!quote) el.textContent = 'Indiquez un seul montant en euros, par exemple « 150 000 € » ou « 1,5 M€ ».';
+  else el.textContent = `Montant : ${IMAmounts.formatEUR(quote.amount_eur)} · Commission estimée : ${IMAmounts.formatEUR(quote.commission_eur)} (${quote.commission_rate * 100} %)`;
+  return quote;
 }
 
 function closeSealModal() {
@@ -2664,7 +2769,8 @@ async function submitSealAgreement() {
   const amountEl = document.getElementById('seal-amount');
   const amount = amountEl.value.trim();
   const conditions = document.getElementById('seal-conditions').value.trim();
-  if (!amount) {
+  if (!updateSealQuote()) {
+    amountEl.focus();
     amountEl.style.borderColor = 'var(--red)';
     setTimeout(() => amountEl.style.borderColor = '', 2000);
     return;
@@ -2678,25 +2784,25 @@ async function submitSealAgreement() {
     const { res, data } = await callSealApi({ matchId: sealMatchId, action: 'propose', amount, conditions });
     if (!res.ok) throw new Error(data.error || 'Erreur inconnue');
     closeSealModal();
-    showToast('✦ Proposition envoyée ! Le NCNDA sera scellé dès que l\'autre partie l\'aura acceptée.', 'success', 6000);
+    showToast('✦ Proposition envoyée ! Le montant sera enregistré dès que l\'autre partie l\'aura accepté.', 'success', 6000);
     if (sealOtherProfileId) await openMatchChat(sealMatchId, sealOtherProfileId);
   } catch(e) {
     showToast('Erreur : ' + e.message, 'error', 5000);
   } finally {
     btn.disabled = false;
-    btn.textContent = '✦ Proposer le NCNDA';
+    btn.textContent = 'Envoyer pour accord';
   }
 }
 
 async function respondSeal(matchId, proposalId, action) {
-  if (action === 'accept' && !confirm('Signer le NCNDA à ces conditions ? Cette signature a valeur d\'engagement.')) return;
+  if (action === 'accept' && !confirm('Confirmer ce montant et signer le NCNDA à ces conditions ? Cette signature a valeur d\'engagement.')) return;
   const acceptBtn = document.getElementById('seal-accept-btn');
   if (acceptBtn && action === 'accept') { acceptBtn.disabled = true; acceptBtn.textContent = '⏳ Signature…'; }
   try {
     const { res, data } = await callSealApi({ matchId, action, proposalId });
     if (!res.ok && !data.sealed) throw new Error(data.error || 'Erreur inconnue');
     if (action === 'accept') {
-      showToast(data.error || '✦ NCNDA scellé ! PDF envoyé par email aux deux parties.', data.error ? 'info' : 'success', 6000);
+      showToast(data.error || '✦ Montant enregistré et NCNDA scellé ! PDF envoyé par email aux deux parties.', data.error ? 'info' : 'success', 6000);
     } else {
       showToast('Proposition retirée.', 'info');
     }

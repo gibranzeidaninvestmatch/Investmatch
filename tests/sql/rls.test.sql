@@ -240,6 +240,22 @@ SELECT t.as_user(:A1);
 SELECT t.ok(im_match_unlocked(:'mat'), 'a party still sees its agreement as signed');
 RESET ROLE;
 
+-- Declared amount: written by the API only, read by the two parties only
+SET ROLE service_role;
+UPDATE agreements SET type = 'ncnda', terms = '{"amount":"400 000 €","amount_eur":400000,"commission_eur":12000}'
+ WHERE entrepreneur_id = :E1 AND investor_id = :A1;
+RESET ROLE;
+SET ROLE authenticated;
+SELECT t.as_user(:A1);
+SELECT t.ok((SELECT terms->>'amount_eur' FROM agreements WHERE entrepreneur_id = :E1 AND investor_id = :A1) = '400000', 'party reads the declared amount');
+SELECT t.throws($$UPDATE agreements SET terms = jsonb_set(terms, '{amount_eur}', '1') WHERE investor_id = '00000000-0000-0000-0000-0000000000a1'$$,
+  'propre signature', 'party cannot rewrite the declared amount');
+SELECT t.as_user(:E2);
+SELECT t.ok((SELECT count(*) FROM agreements WHERE entrepreneur_id = :E1 AND investor_id = :A1) = 0, 'outsider cannot read the declared amount');
+UPDATE agreements SET terms = '{"amount":"1"}' WHERE entrepreneur_id = :E1 AND investor_id = :A1;
+RESET ROLE;
+SELECT t.ok((SELECT terms->>'amount_eur' FROM agreements WHERE entrepreneur_id = :E1 AND investor_id = :A1) = '400000', 'outsider cannot declare an amount');
+
 -- Client-created agreement (fallback path) is always blank
 SET ROLE authenticated;
 SELECT t.as_user(:E1);

@@ -14,17 +14,34 @@
  *
  * The pending proposal lives in agreements.terms.proposal. The chat stays
  * open the whole time (the NDA remains signed).
+ *
+ * The amount in euros and the commission are computed here and stored next to
+ * the text typed by the user (amount_eur, commission_rate, commission_eur).
+ * When sealed terms are amended, the replaced ones are kept in terms.history:
+ * a lower amount never silently erases the one both parties had signed.
+ * No payment is ever triggered from here.
  */
 const crypto = require('crypto');
 const { isRateLimited } = require('./_rateLimit');
 const { applyCors, isValidUUID, getSupabaseAdmin, getResend, requireUser } = require('./_auth');
 const {
   buildNDAText, generatePDF, formatContractDate, sha256, loadParties, emailContract,
-  parseAmountEUR, loadMatchAgreement, HttpError,
+  loadMatchAgreement, HttpError,
 } = require('./_nda');
+const { quoteDeclaredAmount, termsQuote } = require('../amounts');
 
 const MAX_AMOUNT_LENGTH = 100;
 const MAX_CONDITIONS_LENGTH = 2000;
+
+/** Sealed terms about to be replaced → history entries (oldest first). */
+function sealedHistory(agreement) {
+  const { history, ...current } = baseTerms(agreement.terms);
+  const past = Array.isArray(history) ? history : [];
+  if (!current.amount) return past;
+  return [...past, {
+    ...current, agreement_hash: agreement.agreement_hash || null, signed_at: agreement.signed_at || null,
+  }];
+}
 
 function isUnlocked(agreement) {
   return (agreement.entrepreneur_signed === true && agreement.investor_signed === true)
@@ -81,14 +98,15 @@ async function handler(req, res) {
       if (!amount) return res.status(400).json({ error: 'Le montant est obligatoire.' });
       if (amount.length > MAX_AMOUNT_LENGTH) return res.status(400).json({ error: 'Montant trop long.' });
       if (conditions.length > MAX_CONDITIONS_LENGTH) return res.status(400).json({ error: 'Conditions trop longues (2000 caractères max).' });
-      if (parseAmountEUR(amount) === null) {
-        return res.status(400).json({ error: 'Montant illisible. Exemple : « 150 000 € » ou « 1,5 M€ ».' });
+      const quote = quoteDeclaredAmount(amount);
+      if (!quote) {
+        return res.status(400).json({ error: 'Montant illisible. Indiquez un seul montant en euros, par exemple « 150 000 € » ou « 1,5 M€ ».' });
       }
       if (pending && pending.proposed_by !== user.id) {
         return res.status(409).json({ error: 'L\'autre partie a déjà une proposition en attente : acceptez-la ou refusez-la d\'abord.' });
       }
       const proposal = {
-        id: crypto.randomUUID(), amount, conditions,
+        id: crypto.randomUUID(), amount, ...quote, conditions,
         proposed_by: user.id, proposed_at: new Date().toISOString(),
       };
       await updateIfProposal(sb, agreement, pending?.id || null, {
@@ -119,12 +137,15 @@ async function handler(req, res) {
     const dateStr = formatContractDate(now);
     const terms = {
       amount: pending.amount,
+      ...termsQuote(pending),
       conditions: pending.conditions,
       proposed_by: pending.proposed_by,
       proposed_at: pending.proposed_at,
       accepted_by: user.id,
       accepted_at: now.toISOString(),
     };
+    const history = sealedHistory(agreement);
+    if (history.length) terms.history = history;
     const ndaText = buildNDAText({ entrepreneur, investor, dateStr, agreementId: agreement.id, type: 'ncnda', terms });
     const hash = sha256(ndaText);
 

@@ -10,6 +10,7 @@ Plateforme de mise en relation entrepreneurs / investisseurs : swipe, match, sig
 | `index.html` | Page d'accueil |
 | `api/*.js` | Fonctions serverless Vercel (Stripe, contrats PDF, admin, suppression de compte) |
 | `api/_*.js` | Modules partagés (non exposés comme endpoints) |
+| `amounts.js` | Lecture des montants et calcul de la commission, partagés entre `app.html` et `/api` |
 | `supabase-rls.sql` | Sécurité de la base : RLS, contraintes, triggers. **À exécuter dans Supabase** |
 | `sw.js`, `manifest.json` | PWA |
 

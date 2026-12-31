@@ -7,7 +7,7 @@
  */
 const { isRateLimited } = require('./_rateLimit');
 const { applyCors, getClientIp, getSupabaseAdmin, requireUser, requireAdmin, isAdminUser } = require('./_auth');
-const { computeCommission } = require('./_nda');
+const { termsQuote, formatEUR } = require('../amounts');
 
 async function listAllUsers(sb) {
   const users = [];
@@ -22,9 +22,9 @@ async function listAllUsers(sb) {
   return users;
 }
 
-function computeCommissionStr(amountStr) {
-  const c = computeCommission(amountStr);
-  return c === null ? null : c.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
+/** Commission of the amount accepted by both parties (a pending proposal doesn't count). */
+function agreementCommission(agreement) {
+  return termsQuote(agreement.terms)?.commission_eur ?? null;
 }
 
 module.exports = async (req, res) => {
@@ -94,14 +94,17 @@ module.exports = async (req, res) => {
 
     const signed = agreements.filter(isSigned);
     const pending = agreements.filter(a => !isSigned(a));
-    const enrichedAgreements = signed.map(a => ({
-      ...a,
-      entrepreneurName: profileMap.get(a.entrepreneur_id)?.name || '—',
-      investorName: profileMap.get(a.investor_id)?.name || '—',
-      commissionAmount: computeCommission(a.terms?.amount),
-      commissionStr: computeCommissionStr(a.terms?.amount),
-    }));
-    const totalCommission = signed.reduce((acc, a) => acc + (computeCommission(a.terms?.amount) || 0), 0);
+    const enrichedAgreements = signed.map(a => {
+      const commission = agreementCommission(a);
+      return {
+        ...a,
+        entrepreneurName: profileMap.get(a.entrepreneur_id)?.name || '—',
+        investorName: profileMap.get(a.investor_id)?.name || '—',
+        commissionAmount: commission,
+        commissionStr: commission === null ? null : formatEUR(commission),
+      };
+    });
+    const totalCommission = signed.reduce((acc, a) => acc + (agreementCommission(a) || 0), 0);
 
     return res.status(200).json({
       stats: {

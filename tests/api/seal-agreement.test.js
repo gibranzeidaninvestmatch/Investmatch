@@ -72,3 +72,60 @@ test('either party can decline / withdraw', async () => {
   const none = await call(handler, { token: 'tok-e', body: { matchId: IDS.match, action: 'accept', proposalId: p.body.proposal.id } });
   assert.equal(none.statusCode, 409);
 });
+
+const act = (handler, token, action, proposalId) => call(handler, { token, body: { matchId: IDS.match, action, proposalId } });
+
+test('amount and commission are computed by the server and stored', async () => {
+  const { handler, db } = setup();
+  const p = await propose(handler, 'tok-e', { amount: '400 000 €', amount_eur: 1, commission_eur: 0, commission_rate: 0 });
+  assert.equal(p.body.proposal.amount_eur, 400000, 'values sent by the client are ignored');
+  assert.equal(p.body.proposal.commission_eur, 12000);
+  assert.equal(db.tables.agreements[0].terms.amount, undefined, 'not declared until the other party accepts');
+  await act(handler, 'tok-i', 'accept', p.body.proposal.id);
+  const { terms } = db.tables.agreements[0];
+  assert.deepEqual([terms.amount, terms.amount_eur, terms.commission_rate, terms.commission_eur], ['400 000 €', 400000, 0.03, 12000]);
+  assert.equal(terms.history, undefined);
+});
+
+test('ambiguous amounts are refused instead of guessed', async () => {
+  const { handler, db } = setup();
+  for (const amount of ['10 % pour 200 000 €', '150k – 200k €', '150 000 maximum', '200 000 $']) {
+    assert.equal((await propose(handler, 'tok-e', { amount })).statusCode, 400, amount);
+  }
+  assert.deepEqual(db.tables.agreements[0].terms, {});
+});
+
+test('someone outside the match can neither declare, accept nor decline', async () => {
+  const { handler, db, resend } = setup();
+  assert.equal((await propose(handler, 'tok-x')).statusCode, 403);
+  const p = await propose(handler, 'tok-e');
+  const before = structuredClone(db.tables.agreements[0]);
+  assert.equal((await act(handler, 'tok-x', 'accept', p.body.proposal.id)).statusCode, 403);
+  assert.equal((await act(handler, 'tok-x', 'decline', p.body.proposal.id)).statusCode, 403);
+  assert.equal((await act(handler, undefined, 'accept', p.body.proposal.id)).statusCode, 401);
+  assert.deepEqual(db.tables.agreements[0], before);
+  assert.equal(resend.sent.length, 0);
+});
+
+test('amending a declared amount keeps the previous one', async () => {
+  const { handler, db } = setup();
+  for (const amount of ['1,5 M€', '300k', '200k']) {
+    const p = await propose(handler, 'tok-e', { amount });
+    assert.equal((await act(handler, 'tok-i', 'accept', p.body.proposal.id)).statusCode, 200);
+  }
+  const { terms, agreement_hash } = db.tables.agreements[0];
+  assert.equal(terms.amount_eur, 200000);
+  assert.deepEqual(terms.history.map(h => h.amount_eur), [1500000, 300000]);
+  assert.ok(terms.history.every(h => /^[0-9a-f]{64}$/.test(h.agreement_hash) && h.agreement_hash !== agreement_hash && !h.history));
+});
+
+test('a refused amendment leaves the declared amount untouched', async () => {
+  const { handler, db } = setup();
+  const p = await propose(handler, 'tok-e', { amount: '300k' });
+  await act(handler, 'tok-i', 'accept', p.body.proposal.id);
+  const sealed = structuredClone(db.tables.agreements[0]);
+  const p2 = await propose(handler, 'tok-e', { amount: '1 €' });
+  assert.equal(db.tables.agreements[0].terms.amount_eur, 300000, 'still the declared amount while pending');
+  await act(handler, 'tok-i', 'decline', p2.body.proposal.id);
+  assert.deepEqual(db.tables.agreements[0], sealed);
+});

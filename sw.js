@@ -1,6 +1,6 @@
 // Service worker InvestMatch — réseau d'abord, cache en secours (hors ligne).
-const CACHE = 'investmatch-v3';
-const PRECACHE = ['/app', '/app.html', '/manifest.json', '/icon.svg'];
+const CACHE = 'investmatch-v4';
+const PRECACHE = ['/app', '/app.html', '/amounts.js', '/manifest.json', '/icon.svg'];
 
 self.addEventListener('install', e => {
   e.waitUntil(

@@ -85,7 +85,9 @@ Légende : 🔴 critique (argent, sécurité, fonctionnalité cassée) · 🟠 i
 | 🟠 | Les fonctions SQL `im_match_unlocked` et `im_mutual_like` répondaient à n'importe qui, même sans compte : un tiers pouvait savoir si un accord était signé ou qui avait liké qui. | Elles ne répondent « vrai » qu'aux personnes concernées et sont interdites au rôle `anon`. |
 | 🔴 | **On pouvait écrire dans le chat sans avoir signé** : le verrou n'existait que dans l'interface. | Policy `messages_insert_signed` : il faut un accord signé des deux côtés, et un message de 1 à 2000 caractères. |
 | 🟠 | Si les deux parties signaient presque en même temps, le contrat n'était jamais finalisé ni envoyé. | L'état est relu après sa propre signature. Un accord signé mais non finalisé est finalisé automatiquement à l'ouverture du chat. |
-| 🟠 | **Sceller un NCNDA avec montant** : une seule partie fixait le montant et le serveur marquait les deux comme signataires. Ce bouton n'était de toute façon branché nulle part. | Nouveau flux `/api/seal-agreement` : une partie **propose** (montant et conditions), l'autre **accepte** ou refuse. À l'acceptation, le NCNDA est haché, daté et envoyé en PDF. Le bouton « ✦ Sceller l'accord » est ajouté dans le chat. |
+| 🟠 | **Sceller un NCNDA avec montant** : une seule partie fixait le montant et le serveur marquait les deux comme signataires. Ce bouton n'était de toute façon branché nulle part. | Nouveau flux `/api/seal-agreement` : une partie **propose** (montant et conditions), l'autre **accepte** ou refuse. À l'acceptation, le NCNDA est haché, daté et envoyé en PDF. Le bouton « 💰 Déclarer le montant investi » est ajouté dans le chat et sur la carte du match. |
+| 🟠 | Le montant accepté n'était affiché nulle part aux deux parties, et le modifier effaçait l'ancien. | Montant et commission affichés sur la carte du match et dans la conversation. Les montants remplacés sont gardés dans `terms.history`. Voir « Déclaration du montant investi ». |
+| 🟠 | Montants devinés : « 150 000 maximum » valait 150 milliards, « 10 % pour 200 000 € » valait 10 €. | Un montant déclaré doit être un seul montant en euros, sinon il est refusé. Aperçu du montant compris et de la commission pendant la saisie. |
 | 🟠 | Commission mal calculée : « 500k » valait 500 €, et « 1,5 M€ » cassait le calcul (tableau admin et contrat). | Nouvelle lecture des montants (`k`, `M`, `Md`, espaces, virgules, points). Testée sur 15 formats. |
 | 🟠 | Les noms n'étaient pas échappés dans les emails (injection HTML possible). | Tous les champs utilisateur sont échappés. |
 | 🟡 | `buildNDAText` et `generatePDF` étaient copiés dans deux fichiers, donc le PDF téléchargé pouvait différer de celui envoyé. | Un seul module partagé, `api/_nda.js`. Le PDF indique si les informations ont changé depuis la signature. |
@@ -136,13 +138,33 @@ Légende : 🔴 critique (argent, sécurité, fonctionnalité cassée) · 🟠 i
 
 ---
 
+## Déclaration du montant investi
+
+1. L'accord de confidentialité est signé par les deux parties : le bouton **« 💰 Déclarer le montant investi »** apparaît sur la carte du match et dans la conversation.
+2. Une partie saisit le montant. L'autre voit « à valider » sur la carte, puis accepte ou refuse.
+3. À l'acceptation, le montant est enregistré, le NCNDA est signé et envoyé en PDF. **Aucun paiement n'est déclenché** : la commission est une estimation.
+
+Données dans `agreements.terms`, écrites uniquement par `/api/seal-agreement` :
+
+| Champ | Contenu |
+|---|---|
+| `amount` | Texte saisi, repris dans le contrat |
+| `amount_eur`, `commission_rate`, `commission_eur` | Calculés par le serveur (barème de l'article 4.2) |
+| `proposed_by`, `accepted_by`, `accepted_at` | Qui a déclaré, qui a accepté, quand |
+| `proposal` | Proposition en attente : ne compte pas dans la commission |
+| `history` | Montants précédents, avec l'empreinte du contrat remplacé |
+
+Le calcul est dans `amounts.js`, partagé par le navigateur et le serveur. Aucune migration : les anciens accords, sans `amount_eur`, restent lus à partir de leur texte.
+
+---
+
 ## Tests
 
 ```bash
 npm install
-npm test            # 71 tests des fonctions /api (Supabase, Stripe et Resend simulés)
-npm run test:sql    # 79 tests de sécurité SQL sur un vrai PostgreSQL (variables PGHOST/PGUSER)
-npm run test:e2e    # 12 scénarios dans Chromium (Playwright) avec un Supabase simulé
+npm test            # 80 tests des fonctions /api (Supabase, Stripe et Resend simulés)
+npm run test:sql    # 83 tests de sécurité SQL sur un vrai PostgreSQL (variables PGHOST/PGUSER)
+npm run test:e2e    # 14 scénarios dans Chromium (Playwright) avec un Supabase simulé
 ```
 
 - **SQL** : le script part de l'ancien schéma avec des doublons, applique l'ancien `supabase-rls.sql`, puis le nouveau **deux fois** pour vérifier qu'on peut le relancer. Il vérifie ensuite chaque règle avec un utilisateur `authenticated`.

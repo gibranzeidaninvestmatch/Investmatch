@@ -49,3 +49,18 @@ test('dashboard data: stats, emails beyond the first page, commission', async ()
   assert.equal(matches[0].agreementStatus, 'signed');
   assert.ok(profiles.every(p => p.email !== '—'));
 });
+
+test('commission counts the accepted amount, never a pending proposal', async () => {
+  const { db, handler } = setup();
+  const get = async terms => {
+    db.tables.agreements[0].terms = terms;
+    return (await call(handler, { method: 'GET', token: 'tok-i' })).body;
+  };
+  const proposal = { id: 'p', amount: '10 M€', amount_eur: 1e7, commission_rate: 0.01, commission_eur: 100000 };
+  let body = await get({ proposal });
+  assert.equal(body.stats.totalCommission, 0);
+  assert.equal(body.agreements[0].commissionStr, null);
+  body = await get({ amount: '400 000 €', amount_eur: 400000, commission_rate: 0.03, commission_eur: 12000, proposal });
+  assert.equal(body.stats.totalCommission, 12000);
+  assert.match(body.agreements[0].commissionStr, /12\s000,00\s€/);
+});

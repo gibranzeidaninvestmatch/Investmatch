@@ -62,7 +62,7 @@ async function openApp(browser, { query = '', seedData = seed(), admin = false, 
     if (url.pathname.startsWith('/api/')) {
       const req = route.request();
       apiCalls.push({ path: url.pathname, query: url.search, method: req.method(), auth: req.headers()['authorization'], body: req.postData() });
-      if (api[url.pathname]) return route.fulfill(api[url.pathname](url, req));
+      if (api[url.pathname]) return route.fulfill(await api[url.pathname](url, req, page));
       if (url.pathname === '/api/admin-data') return route.fulfill({ json: { admin } });
       if (url.pathname === '/api/download-nda') return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4 test' });
       return route.fulfill({ json: { ok: true, finalized: true, proposal: { id: 'p1' } } });
@@ -152,6 +152,7 @@ test('InvestMatch app (navigateur)', { skip }, async (t) => {
     assert.equal(await page.textContent('#dl-nda-btn'), '📄 Télécharger le contrat', 'button label restored');
 
     // Seal: proposal goes to the API with the token
+    assert.match(await page.textContent('#seal-open-btn'), /Déclarer le montant investi/);
     await page.click('#seal-open-btn');
     await page.fill('#seal-amount', '300 000 €');
     await page.fill('#seal-conditions', '8 % du capital');
@@ -188,12 +189,100 @@ test('InvestMatch app (navigateur)', { skip }, async (t) => {
       terms: { proposal: { id: 'prop-1', amount: '400k', conditions: 'Board seat', proposed_by: I2 } } });
     const { page, context, errors, apiCalls } = await openApp(browser, { seedData: s });
     await page.evaluate(([m, p]) => openMatchChat(m, p), [matchId, I2]);
-    await page.waitForSelector('text=propose de sceller un NCNDA complet');
-    assert.match(await page.textContent('#seal-banner'), /400k[\s\S]*Board seat/);
+    await page.waitForSelector('text=déclare un montant investi');
+    assert.match(await page.textContent('#seal-banner'), /400\s000,00\s€[\s\S]*12\s000,00\s€ \(3 %\)[\s\S]*Board seat/);
     await page.click('#seal-accept-btn');
-    await page.waitForSelector('.toast >> text=NCNDA scellé');
+    await page.waitForSelector('.toast >> text=Montant enregistré');
     const call = apiCalls.find(c => c.path === '/api/seal-agreement');
     assert.deepEqual(JSON.parse(call.body), { matchId, action: 'accept', proposalId: 'prop-1' });
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  // The real /api/seal-agreement handler runs against the page's database:
+  // what is declared on one side is what the other side finds after a reload.
+  await t.test('declare the amount → other party accepts → both find it again', async () => {
+    const { createDb, createResend, loadHandler, call } = require('../helpers');
+    const resend = createResend();
+    const users = [{ id: ME, email: 'me@example.test', token: 'test-access-token' }, { id: I2, email: 'bruno@example.test', token: 'tok-bruno' }];
+    const api = { '/api/seal-agreement': async (_url, req, page) => {
+      const tables = await page.evaluate(() => JSON.parse(JSON.stringify(__IM_DB__)));
+      const db = createDb({ tables, users });
+      const res = await call(loadHandler('seal-agreement', { db, resend }), {
+        token: (req.headers().authorization || '').replace('Bearer ', ''), body: JSON.parse(req.postData()),
+      });
+      for (const a of db.tables.agreements) await page.evaluate(x => __IM_SIMULATE__.update('agreements', x.id, x), a);
+      return { status: res.statusCode, json: res.body };
+    } };
+    const s = seed();
+    const signed = '00000000-0000-4000-8000-0000000000b1';
+    const unsigned = '00000000-0000-4000-8000-0000000000b2';
+    s.tables.matches.push({ id: signed, user1_id: ME, user2_id: I2 }, { id: unsigned, user1_id: ME, user2_id: I3 });
+    const base = { entrepreneur_id: ME, type: 'nda', terms: {}, agreement_hash: 'h', signed_at: '2026-12-01T10:00:00Z', entrepreneur_signed: true };
+    s.tables.agreements.push(
+      { ...base, id: 'agr-1', match_id: signed, investor_id: I2, investor_signed: true },
+      { ...base, id: 'agr-2', match_id: unsigned, investor_id: I3, investor_signed: false, agreement_hash: null, signed_at: null });
+    const as = (tables, id, token) => ({ session: { access_token: token, user: { id, email: 'x@example.test', user_metadata: {} } }, tables });
+    const dump = page => page.evaluate(() => JSON.parse(JSON.stringify(__IM_DB__)));
+
+    // 1. The entrepreneur declares from the match card
+    const me = await openApp(browser, { seedData: s, api });
+    await me.page.evaluate(() => showPage('matches'));
+    assert.equal(await me.page.locator('.deal-btn').count(), 1, 'only the match with a signed agreement');
+    await me.page.click('.deal-btn >> text=Déclarer le montant investi');
+    await me.page.waitForSelector('#seal-modal', { state: 'visible' });
+    await me.page.fill('#seal-amount', '10 % pour 400 000 €');
+    assert.match(await me.page.textContent('#seal-quote'), /un seul montant/);
+    await me.page.click('#seal-btn');
+    assert.equal(me.apiCalls.filter(c => c.path === '/api/seal-agreement').length, 0, 'ambiguous amount never sent');
+    await me.page.fill('#seal-amount', '400 000 €');
+    assert.match(await me.page.textContent('#seal-quote'), /400\s000,00\s€.*12\s000,00\s€ \(3 %\)/);
+    if (process.env.IM_SHOTS) await me.page.screenshot({ path: process.env.IM_SHOTS + '/1-saisie.png' });
+    await me.page.click('#seal-btn');
+    await me.page.waitForSelector('#seal-banner >> text=en attente de l\'accord de Bruno');
+    assert.match(await me.page.textContent('.deal-btn'), /400\s000,00\s€ · en attente/);
+    assert.equal(resend.sent.length, 0);
+    const proposed = await dump(me.page);
+
+    // 2. The investor accepts from their own card
+    const bruno = await openApp(browser, { seedData: as(proposed, I2, 'tok-bruno'), api });
+    await bruno.page.evaluate(() => showPage('matches'));
+    if (process.env.IM_SHOTS) await bruno.page.screenshot({ path: process.env.IM_SHOTS + '/2-carte.png' });
+    await bruno.page.click('.deal-btn >> text=à valider');
+    await bruno.page.waitForSelector('#seal-accept-btn');
+    assert.equal(await bruno.page.locator('#seal-open-btn').count(), 0, 'answer the proposal before declaring another amount');
+    await bruno.page.click('#seal-accept-btn');
+    await bruno.page.waitForSelector('#deal-summary');
+    assert.match(await bruno.page.textContent('#deal-summary'), /400\s000,00\s€[\s\S]*12\s000,00\s€ \(3 %\)/);
+    if (process.env.IM_SHOTS) await bruno.page.screenshot({ path: process.env.IM_SHOTS + '/3-montant-declare.png' });
+    assert.equal(resend.sent.length, 2, 'contract emailed to both (stubbed)');
+    const sealed = await dump(bruno.page);
+    assert.equal(sealed.agreements[0].terms.commission_eur, 12000);
+
+    // 3. The entrepreneur comes back later and finds the amount
+    const back = await openApp(browser, { seedData: as(sealed, ME, 'test-access-token'), api });
+    await back.page.evaluate(() => showPage('matches'));
+    await back.page.click('.deal-btn >> text=Montant investi');
+    await back.page.waitForSelector('#deal-summary');
+    assert.equal(await back.page.isVisible('#seal-modal'), false);
+    await back.page.click('#seal-open-btn');
+    assert.equal(await back.page.inputValue('#seal-amount'), '400 000 €', 'editing starts from the declared amount');
+    for (const x of [me, bruno, back]) { assert.deepEqual(x.errors, []); await x.context.close(); }
+  });
+
+  await t.test('proposal received before opening the chat: right notification, card updated', async () => {
+    const s = seed();
+    const matchId = '00000000-0000-4000-8000-0000000000b1';
+    s.tables.matches.push({ id: matchId, user1_id: ME, user2_id: I2 });
+    s.tables.agreements.push({ id: 'agr-1', match_id: matchId, entrepreneur_id: ME, investor_id: I2, type: 'nda', terms: {}, entrepreneur_signed: true, investor_signed: true, agreement_hash: 'h' });
+    const { page, context, errors } = await openApp(browser, { seedData: s });
+    await page.evaluate(() => showPage('matches'));
+    await page.waitForSelector('.deal-btn');
+    await page.evaluate(i => __IM_SIMULATE__.update('agreements', 'agr-1', { terms: { proposal: { id: 'p1', amount: '<b>400k</b>', proposed_by: i } } }), I2);
+    await page.waitForSelector('.toast >> text=déclare un montant investi');
+    assert.equal(await page.locator('.toast', { hasText: 'Accord signé' }).count(), 0);
+    assert.match(await page.textContent('.deal-btn'), /à valider/);
+    assert.equal(await page.locator('.deal-btn b').count(), 0, 'amount is escaped');
     assert.deepEqual(errors, []);
     await context.close();
   });
